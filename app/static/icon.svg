@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" fill="#111"/>
-  <circle cx="6" cy="6" r="2" fill="#f4f4f2"/>
-  <circle cx="14" cy="6" r="2" fill="#f4f4f2"/>
-  <circle cx="50" cy="6" r="2" fill="#f4f4f2"/>
-  <circle cx="58" cy="6" r="2" fill="#f4f4f2"/>
-  <circle cx="6" cy="58" r="2" fill="#f4f4f2"/>
-  <circle cx="58" cy="58" r="2" fill="#f4f4f2"/>
-  <rect x="18" y="24" width="24" height="20" fill="#f4f4f2"/>
-  <rect x="42" y="28" width="8" height="12" fill="#f4f4f2"/>
-  <rect x="22" y="16" width="4" height="8" fill="#f4f4f2"/>
-  <rect x="30" y="12" width="4" height="12" fill="#f4f4f2"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5B7CFA"/>
+      <stop offset="1" stop-color="#8B5CF6"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
+  <rect x="14" y="17" width="36" height="32" rx="7" fill="#FFF9FB"/>
+  <path d="M32 20v26" stroke="#DDD6FF" stroke-width="3" stroke-linecap="round"/>
+  <path d="M20 26h7M37 26h7M20 33h7M37 33h7" stroke="#6C63FF" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="49" cy="15" r="4.2" fill="#FFE08A"/>
 </svg>

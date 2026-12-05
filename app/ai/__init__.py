@@ -1,7 +1,7 @@
 """Optional coaches. Chat is DeepSeek; voice is a reserved slot."""
 
 from .chat import ChatError, TalkReview, chat_available, chat_status, explain_grammar, review_talk
-from .voice import start_message, voice_available, voice_status
+from .voice import proxy_voice, start_message, voice_available, voice_status
 
 
 def status() -> dict:
@@ -14,6 +14,7 @@ __all__ = [
     "chat_available",
     "chat_status",
     "explain_grammar",
+    "proxy_voice",
     "review_talk",
     "start_message",
     "status",

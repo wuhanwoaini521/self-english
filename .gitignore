@@ -6,3 +6,10 @@ data/raw/
 data/*.db
 *.db-wal
 *.db-shm
+shell/www/
+shell/node_modules/
+shell/android/app/build/
+shell/android/build/
+shell/android/.gradle/
+shell/android/local.properties
+shell/android/.idea/

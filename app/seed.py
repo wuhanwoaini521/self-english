@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .lesson_builder import SOURCE_NOTE, _expr, _lesson, _line, _para, grammar, join_parts, vocab
 from .lessons.cet4_unit1 import CET4_UNIT1
+from .lessons.cet4_unit2 import CET4_UNIT2
 
 __all__ = [
     "SOURCE_NOTE",
@@ -821,7 +822,7 @@ TAKE_BUS = _lesson(
     ],
 )
 
-LESSONS = [*CET4_UNIT1]
+LESSONS = [*CET4_UNIT1, *CET4_UNIT2]
 LESSON = LESSONS[0]
 LESSON_ID = LESSON["id"]
 FIRST_LESSON = LESSON
@@ -843,11 +844,11 @@ VOCAB_PHASES = ("learn", "recall", "done")
 
 ROADMAP = [
     {"id": "m1", "month": 1, "title_zh": "四级精读：校园、邮件、小组、兼职、出行与网传", "status": "in_progress"},
-    {"id": "m2", "month": 2, "title_zh": "下一组精读", "status": "pending"},
-    {"id": "m3", "month": 3, "title_zh": "下一组精读", "status": "pending"},
-    {"id": "m4", "month": 4, "title_zh": "酒店入住", "status": "pending"},
-    {"id": "m5", "month": 5, "title_zh": "日常闲聊", "status": "pending"},
-    {"id": "m6", "month": 6, "title_zh": "把一天串起来", "status": "pending"},
+    {"id": "m2", "month": 2, "title_zh": "工作与出国：改签、满房、客户会、会上反对、延期、国外看病", "status": "pending"},
+    {"id": "m3", "month": 3, "title_zh": "工作沟通", "status": "pending"},
+    {"id": "m4", "month": 4, "title_zh": "出国办事", "status": "pending"},
+    {"id": "m5", "month": 5, "title_zh": "社会场景", "status": "pending"},
+    {"id": "m6", "month": 6, "title_zh": "把工作、出行和办事串起来", "status": "pending"},
 ]
 
 

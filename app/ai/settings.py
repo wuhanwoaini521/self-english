@@ -51,8 +51,16 @@ def deepseek_base_url() -> str:
 
 
 def voice_provider() -> str:
-    return env("SELF_ENGLISH_VOICE_PROVIDER").lower()
+    return env("SELF_ENGLISH_VOICE_MODEL") or env("SELF_ENGLISH_VOICE_PROVIDER")
 
 
 def voice_key() -> str:
     return env("SELF_ENGLISH_VOICE_API_KEY")
+
+
+def voice_workspace() -> str:
+    return env("SELF_ENGLISH_VOICE_WORKSPACE")
+
+
+def voice_region() -> str:
+    return env("SELF_ENGLISH_VOICE_REGION", "cn-beijing") or "cn-beijing"

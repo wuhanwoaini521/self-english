@@ -1,0 +1,16 @@
+{
+  "name": "self-english-shell",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Android shell for the self-english study app",
+  "scripts": {
+    "sync": "npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.4.3",
+    "@capacitor/core": "^7.4.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.4.3"
+  }
+}

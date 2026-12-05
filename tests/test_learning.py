@@ -49,6 +49,19 @@ class LearningDbTest(unittest.TestCase):
         self.assertEqual(grammar["teach"]["ask"], "怎么说「宁可」")
         self.assertGreaterEqual(len(first_book["questions"]), 4)
         self.assertEqual(len([item for item in self.seed.LESSONS if item["month"] == 1]), 6)
+        month2 = [item for item in self.seed.LESSONS if item["month"] == 2]
+        self.assertEqual(
+            [item["id"] for item in month2],
+            [
+                "cet4-07-flight-change",
+                "cet4-08-hotel-full",
+                "cet4-09-client-call",
+                "cet4-10-meeting-pushback",
+                "cet4-11-slip-the-date",
+                "cet4-12-clinic-abroad",
+            ],
+        )
+        self.assertTrue(all(item["level"] == "CET-4" for item in month2))
 
         payload = self.learning.lesson_payload(self.seed.LESSON_ID)
         first = payload["dialogue"][0]
@@ -85,6 +98,38 @@ class LearningDbTest(unittest.TestCase):
         ]
         self.assertIn("deadline", leaked)
         self.assertIn("deadline", {item["headword_id"] for item in self.learning.vocab_queue()["items"]})
+        self.assertEqual(self.learning.today()["due_count"], 0)
+        self.assertEqual(self.learning.due_cards(), [])
+
+    def test_plain_word_uses_the_same_gloss(self):
+        elective = self.learning.gloss_word("elective's")
+        self.assertEqual(elective["headword"], "elective")
+        self.assertEqual(elective["sense_zh"], "选修课")
+        self.assertEqual(elective["pos"], "名词")
+        self.assertEqual(elective["status"], "unknown")
+        with patch.object(
+            self.learning,
+            "_catalog_gloss",
+            return_value={
+                "headword": "simply",
+                "kind": "vocab",
+                "phonetic": "/ˈsɪmpli/",
+                "pos": "副词",
+                "sense_zh": "简单地",
+            },
+        ):
+            simply = self.learning.gloss_word("simply")
+            self.assertEqual((simply["headword"], simply["sense_zh"], simply["pos"]), ("simply", "简单地", "副词"))
+            saved = self.learning.mark_headword("simply", "会")
+            self.assertEqual((saved["headword_id"], saved["interval_days"]), ("simply", 14))
+            again = self.learning.gloss_word("simply")
+            self.assertEqual(again["status"], "known")
+        queue = {item["headword_id"] for item in self.learning.vocab_queue()["items"]}
+        self.assertNotIn("simply", queue)
+        with patch.object(self.learning, "_catalog_gloss", return_value=None):
+            missing = self.learning.gloss_word("zzzznotaword")
+        self.assertEqual(missing["sense_zh"], "词库里没有这条释义。")
+        self.assertEqual(missing["kind"], "vocab")
 
     def test_cet4_readings_are_long_articles(self):
         first = self.learning.reading_payload(self.seed.FIRST_LESSON_ID)
@@ -192,6 +237,22 @@ class LearningDbTest(unittest.TestCase):
         self.assertEqual(card["box"], 2)
         self.assertEqual(card["interval_days"], 3)
         self.assertTrue(card["due_at"] > card["updated_at"] or card["due_at"] >= card["updated_at"])
+
+    def test_due_count_matches_review_queue(self):
+        self.learning.add_review("hw.deadline")
+        with self.learning.connect() as connection:
+            connection.execute(
+                "UPDATE review_cards SET due_at = ? WHERE expression_id = ?",
+                ("2020-01-01T00:00:00Z", "hw.deadline"),
+            )
+        self.assertEqual(self.learning.today()["due_count"], 1)
+        cards = self.learning.due_cards()
+        self.assertEqual([item["expression_id"] for item in cards], ["hw.deadline"])
+        self.assertEqual(cards[0]["phonetic"], "/ˈdedlaɪn/")
+        self.assertIn("截止", cards[0]["note_zh"])
+        self.assertTrue(cards[0]["example_en"])
+        self.assertEqual(cards[0]["lesson_title_zh"], "这门选修该不该退")
+        self.assertEqual(self.learning.progress_overview()["due_count"], 1)
 
     def test_grade_creates_missing_card(self):
         card = self.learning.grade_review("hw.deadline", "forgot")
@@ -359,15 +420,17 @@ class LearningDbTest(unittest.TestCase):
         for lesson in month1_lessons:
             self.learning.save_progress(lesson["id"], {"step": "done"})
         today = self.learning.today()
-        self.assertEqual(today["action"], "再看阅读")
-        self.assertFalse(today["has_next"])
+        month2_lessons = [lesson for lesson in self.seed.LESSONS if lesson["month"] == 2]
+        self.assertEqual(today["lesson_id"], month2_lessons[0]["id"])
+        self.assertEqual(today["action"], "去阅读")
+        self.assertTrue(today["has_next"])
         overview = self.learning.progress_overview()
         self.assertEqual(len(overview["completed_lessons"]), len(month1_lessons))
         month1 = next(item for item in overview["roadmap"] if item["id"] == "m1")
         month2 = next(item for item in overview["roadmap"] if item["id"] == "m2")
         self.assertEqual(month1["status"], "done")
         self.assertEqual(month1["label"], "已完成")
-        self.assertEqual(month2["status"], "pending")
+        self.assertEqual(month2["status"], "in_progress")
         self.assertEqual(overview["month_done"], 1)
         self.assertEqual(overview["lesson_total"], len(self.seed.LESSONS))
         self.assertEqual(len(overview["lessons"]), len(self.seed.LESSONS))
@@ -385,8 +448,8 @@ class LearningDbTest(unittest.TestCase):
         month1 = next(item for item in overview["roadmap"] if item["id"] == "m1")
         month2 = next(item for item in overview["roadmap"] if item["id"] == "m2")
         self.assertEqual(month1["status"], "done")
-        self.assertEqual(month2["status"], "pending")
-        self.assertEqual(overview["month_done"], 1)
+        self.assertEqual(month2["status"], "done")
+        self.assertEqual(overview["month_done"], 2)
 
     def test_overview_charts_follow_reviews(self):
         empty = self.learning.progress_overview()
@@ -401,6 +464,113 @@ class LearningDbTest(unittest.TestCase):
         self.assertEqual(boxes[2], 1)
         self.assertEqual(results["remembered"], 1)
         self.assertEqual(results["forgot"], 1)
+
+    def test_mark_operation_is_idempotent(self):
+        first = self.learning.mark_headword("deadline", "会", "m1")
+        second = self.learning.mark_headword("deadline", "known", "m1")
+        self.assertEqual(first["due_at"], second["due_at"])
+        self.assertEqual(first["interval_days"], 14)
+        with self.assertRaises(HTTPException) as raised:
+            self.learning.mark_headword("deadline", "不会", "m1")
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(self.learning.mark_headword("deadline", "会", "m1")["interval_days"], 14)
+        with self.learning.connect() as db:
+            count = db.execute(
+                "SELECT COUNT(*) FROM review_log WHERE operation_id = ?",
+                ("m1",),
+            ).fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_progress_operation_is_idempotent(self):
+        lesson = self.seed.LESSON_ID
+        first = self.learning.save_progress(lesson, {
+            "expected_revision": 0, "step": "vocab", "vocab_index": 1, "operation_id": "p1",
+        })
+        second = self.learning.save_progress(lesson, {
+            "expected_revision": 0, "step": "done", "operation_id": "p1",
+        })
+        self.assertEqual(first["revision"], 1)
+        self.assertEqual((second["revision"], second["step"], second["vocab_index"]), (1, "vocab", 1))
+
+    def test_progress_merge_and_conflict(self):
+        lesson = self.seed.LESSON_ID
+        self.learning.save_progress(lesson, {
+            "expected_revision": 0,
+            "step": "vocab",
+            "vocab_index": 2,
+            "question_results": {"q1": "server"},
+            "operation_id": "base",
+        })
+        merged = self.learning.save_progress(lesson, {
+            "expected_revision": 0,
+            "operation_id": "phone-forward",
+            "step": "listen",
+            "vocab_index": 1,
+            "listen_index": 3,
+            "question_results": {"q2": "phone"},
+            "hide_zh": True,
+        })
+        self.assertEqual(merged["revision"], 2)
+        self.assertEqual(merged["step"], "listen")
+        self.assertEqual(merged["vocab_index"], 2)
+        self.assertEqual(merged["listen_index"], 3)
+        self.assertEqual(merged["question_results"], {"q1": "server", "q2": "phone"})
+        self.assertTrue(merged["hide_zh"])
+        with self.assertRaises(HTTPException) as raised:
+            self.learning.save_progress(lesson, {
+                "expected_revision": 0,
+                "operation_id": "phone-clash",
+                "question_results": {"q1": "phone"},
+                "hide_zh": False,
+            })
+        self.assertEqual(raised.exception.status_code, 409)
+        kept = self.learning.lesson_payload(lesson)["progress"]
+        self.assertEqual(kept["question_results"]["q1"], "server")
+        self.assertEqual(kept["revision"], 2)
+        self.assertTrue(kept["hide_zh"])
+        accepted = self.learning.save_progress(lesson, {
+            "expected_revision": 0,
+            "operation_id": "phone-clash",
+            "question_results": {"q1": "phone"},
+            "accept_client": True,
+        })
+        self.assertEqual(accepted["question_results"]["q1"], "phone")
+        self.assertEqual(accepted["question_results"]["q2"], "phone")
+
+    def test_dialogue_operation_calls_coach_once(self):
+        lesson = self.seed.LESSON_ID
+        text = "I would rather drop the elective before the deadline."
+        with patch.object(self.learning.ai, "review_talk", wraps=self.learning.ai.review_talk) as coach:
+            first = self.learning.submit_order(lesson, text, 0, "talk-1")
+            second = self.learning.submit_order(lesson, text, 0, "talk-1")
+            self.assertEqual(coach.call_count, 1)
+        self.assertEqual(first["order_text"], text)
+        self.assertEqual(second["order_text"], text)
+        self.assertEqual(self.learning.lesson_payload(lesson)["progress"]["revision"], 1)
+
+    def test_v8_upgrade_preserves_rows_and_old_save(self):
+        lesson = self.seed.LESSON_ID
+        self.learning.save_progress(lesson, {"step": "talk", "vocab_index": 2})
+        self.learning.add_review("hw.deadline")
+        with self.learning.connect() as db:
+            db.execute("DROP TABLE progress_ops")
+            db.execute("DROP TABLE dialogue_ops")
+            db.execute("DROP TABLE dialogue_cache")
+            db.execute("UPDATE schema_version SET version = 8")
+        self.learning.init()
+        with self.learning.connect() as db:
+            version = db.execute("SELECT version FROM schema_version").fetchone()[0]
+            cards = db.execute("SELECT COUNT(*) FROM review_cards").fetchone()[0]
+            ops = db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'progress_ops'"
+            ).fetchone()
+        self.assertEqual(version, 9)
+        self.assertEqual(cards, 1)
+        self.assertIsNotNone(ops)
+        saved = self.learning.save_progress(lesson, {"step": "recap", "expected_revision": 1})
+        self.assertEqual(saved["step"], "recap")
+        self.assertEqual(saved["vocab_index"], 2)
+        self.assertNotIn("operation_id", saved)
 
 
 class MarkTest(unittest.TestCase):

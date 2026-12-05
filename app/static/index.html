@@ -3,34 +3,75 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#111111">
-  <title>英语</title>
+  <meta name="theme-color" id="theme-color" content="#F7F4FF">
+  <title>English</title>
+  <script>
+    (() => {
+      let saved = "";
+      try { saved = localStorage.getItem("self-english-theme") || ""; } catch { /* storage may be blocked */ }
+      const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const theme = saved === "dark" || saved === "light" ? saved : (systemDark ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+      document.querySelector("#theme-color").setAttribute("content", theme === "dark" ? "#0B0D1A" : "#F7F4FF");
+    })();
+  </script>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/static/icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/app.css?v=84">
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;600;700;800;900&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/app.css?v=127">
 </head>
 <body>
   <div class="app">
     <aside class="sidebar" aria-label="页面">
-      <p class="brand">英语</p>
+      <div class="brand-block">
+        <p class="brand">English</p>
+        <p class="brand-note">提升小吴计划</p>
+      </div>
       <nav class="nav" data-nav></nav>
     </aside>
     <div class="frame">
       <header class="topbar">
-        <p class="brand mobile-only">英语</p>
-        <button type="button" class="zh-toggle" id="zh-toggle" role="switch" aria-checked="true">
-          <span class="zh-toggle-label">中文</span>
-          <span class="zh-toggle-track" aria-hidden="true"><span class="zh-toggle-thumb"></span></span>
-        </button>
+        <div class="brand-block mobile-only">
+          <p class="brand">English</p>
+          <p class="brand-note">提升小吴计划</p>
+        </div>
+        <div class="topbar-side">
+          <p id="sync-note" class="sync-note" hidden></p>
+          <div class="topbar-controls">
+          <button type="button" class="sync-toggle" id="sync-button">同步</button>
+          <button type="button" class="sync-toggle" id="home-base" hidden aria-label="家里的地址">地址</button>
+          <button type="button" class="theme-toggle" id="theme-toggle" aria-label="切换到暗色模式" aria-pressed="false" title="切换到暗色模式">
+            <span class="theme-toggle-icon" aria-hidden="true">☾</span>
+            <span class="theme-toggle-label">暗色</span>
+          </button>
+          <button type="button" class="zh-toggle" id="zh-toggle" role="switch" aria-checked="true">
+            <span class="zh-toggle-label">中文</span>
+            <span class="zh-toggle-track" aria-hidden="true"><span class="zh-toggle-thumb"></span></span>
+          </button>
+          </div>
+        </div>
       </header>
+      <dialog id="home-base-dialog">
+        <form id="home-base-form" method="dialog">
+          <h2>家里的地址</h2>
+          <label for="home-base-input">电脑在局域网上的地址</label>
+          <input id="home-base-input" name="base" type="url" inputmode="url" placeholder="http://192.168.1.20:8000" autocomplete="off" required>
+          <p id="home-base-warn" class="sync-note"></p>
+          <label id="home-base-allow-label" hidden><input id="home-base-allow" type="checkbox"> 仍要发到这个地址</label>
+          <div class="row">
+            <button type="button" class="ghost" id="home-base-cancel">取消</button>
+            <button type="submit" class="primary" id="home-base-save">保存</button>
+          </div>
+        </form>
+      </dialog>
       <main id="view" class="view"></main>
     </div>
     <nav class="tabbar" data-nav aria-label="页面"></nav>
   </div>
-  <script src="/static/app.js?v=86"></script>
+  <script src="/static/offline.js?v=1"></script>
+  <script src="/static/app.js?v=116"></script>
 </body>
 </html>

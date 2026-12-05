@@ -18,6 +18,8 @@ class AiSettingsTest(unittest.TestCase):
                 "DEEPSEEK_API_KEY",
                 "SELF_ENGLISH_VOICE_PROVIDER",
                 "SELF_ENGLISH_VOICE_API_KEY",
+                "SELF_ENGLISH_VOICE_WORKSPACE",
+                "SELF_ENGLISH_VOICE_REGION",
             )
         }
 
@@ -64,6 +66,8 @@ class DeepSeekTalkTest(unittest.TestCase):
     def tearDown(self):
         os.environ["SELF_ENGLISH_AI_PROVIDER"] = "off"
         os.environ.pop("SELF_ENGLISH_DEEPSEEK_API_KEY", None)
+        os.environ.pop("SELF_ENGLISH_VOICE_API_KEY", None)
+        os.environ.pop("SELF_ENGLISH_VOICE_WORKSPACE", None)
         try:
             self.tmp.cleanup()
         except OSError:
@@ -245,6 +249,76 @@ class DeepSeekTalkTest(unittest.TestCase):
             voice_session()
         self.assertEqual(raised.exception.status_code, 503)
         self.assertIn("录音", raised.exception.detail)
+
+    def test_voice_needs_workspace_and_hides_key(self):
+        os.environ["SELF_ENGLISH_VOICE_API_KEY"] = "sk-voice-secret"
+        os.environ["SELF_ENGLISH_VOICE_PROVIDER"] = "qwen3.8-omni-flash-realtime"
+        os.environ["SELF_ENGLISH_VOICE_WORKSPACE"] = ""
+        from app.ai.voice import session_update, voice_available, voice_status
+
+        self.assertFalse(voice_available())
+        status = voice_status()
+        self.assertNotIn("sk-voice-secret", json.dumps(status))
+        self.assertIn("业务空间", status["detail_zh"])
+        os.environ["SELF_ENGLISH_VOICE_WORKSPACE"] = "ws-test"
+        self.assertTrue(voice_available())
+        ready = voice_status()
+        self.assertNotIn("sk-voice-secret", json.dumps(ready))
+        self.assertIn("不是发音打分", ready["detail_zh"])
+        lesson = {
+            "title_zh": "出差机票改了",
+            "task": {"brief_zh": "说明改会议还是改航班。"},
+            "goals": [{"label_zh": "提到客户"}],
+        }
+        update = session_update(lesson)
+        instructions = update["session"]["instructions"]
+        self.assertIn("不要打分", instructions)
+        self.assertIn("出差机票改了", instructions)
+        self.assertNotIn("sk-voice-secret", json.dumps(update))
+        self.assertIsNone(update["session"]["turn_detection"])
+        from app.ai.voice import Turn, browser_event, client_events
+
+        turn = Turn()
+        events, error = client_events({"type": "commit"}, turn)
+        self.assertEqual(events, [])
+        self.assertIn("太短", error)
+        heard = browser_event(
+            {
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "I will change the flight",
+            }
+        )
+        self.assertEqual(heard["text"], "I will change the flight")
+        self.assertIsNone(browser_event({"type": "session.created", "session": {"secret": "sk-voice-secret"}}))
+
+    def test_voice_socket_rejects_audio_until_configured(self):
+        import asyncio
+
+        os.environ["SELF_ENGLISH_VOICE_API_KEY"] = "sk-voice-secret"
+        os.environ["SELF_ENGLISH_VOICE_WORKSPACE"] = ""
+
+        class FakeSocket:
+            def __init__(self):
+                self.sent = []
+                self.closed = False
+
+            async def accept(self):
+                return None
+
+            async def send_json(self, payload):
+                self.sent.append(payload)
+
+            async def close(self):
+                self.closed = True
+
+        from app.main import voice_ws
+
+        socket = FakeSocket()
+        asyncio.run(voice_ws(socket, lesson_id="cet4-01-drop-course"))
+        self.assertTrue(socket.closed)
+        self.assertEqual(socket.sent[0]["type"], "error")
+        self.assertIn("录音", socket.sent[0]["message"])
+        self.assertNotIn("sk-voice-secret", json.dumps(socket.sent))
 
 
 if __name__ == "__main__":

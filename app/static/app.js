@@ -1,14 +1,13 @@
 const PAGES = [
-  { id: "today", label: "今天" },
-  { id: "vocab", label: "词汇" },
-  { id: "reading", label: "阅读" },
-  { id: "talk", label: "对话" },
-  { id: "progress", label: "进度" },
+  { id: "today", label: "今天", icon: "🏠" },
+  { id: "vocab", label: "词汇", icon: "✨" },
+  { id: "reading", label: "阅读", icon: "📖" },
+  { id: "talk", label: "对话", icon: "💬" },
+  { id: "progress", label: "进度", icon: "📊" },
 ];
 
 const state = {
   page: "today",
-  library: false,
   loading: true,
   error: "",
   today: null,
@@ -22,11 +21,6 @@ const state = {
   readingArticleId: "",
   vocabQueue: [],
   talkTopics: [],
-  catalog: null,
-  catalogBook: "travel",
-  catalogQ: "",
-  catalogOffset: 0,
-  catalogItems: [],
   flipped: false,
   hideZh: false,
   talkDraft: "",
@@ -37,18 +31,70 @@ const state = {
   grammarExplain: {},
   vocabIndex: 0,
   vocabPhase: "learn",
+  offline: false,
+  pendingSync: 0,
+  syncing: false,
+  syncError: "",
+  notice: "",
+  conflict: null,
+  shell: false,
+  serverBase: "",
+  paidSync: "",
+  allowPaid: false,
 };
 
 const view = document.querySelector("#view");
 const zhToggle = document.querySelector("#zh-toggle");
+const themeToggle = document.querySelector("#theme-toggle");
+const themeColor = document.querySelector("#theme-color");
+const themeMedia = window.matchMedia("(prefers-color-scheme: dark)");
+const THEME_STORAGE_KEY = "self-english-theme";
+
+function readThemePreference() {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    return saved === "dark" || saved === "light" ? saved : "";
+  } catch {
+    return "";
+  }
+}
+
+let savedTheme = readThemePreference();
+
+function applyTheme(theme) {
+  const dark = theme === "dark";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  if (themeColor) themeColor.content = dark ? "#0B0D1A" : "#F7F4FF";
+  if (!themeToggle) return;
+  const action = `切换到${dark ? "亮色" : "暗色"}模式`;
+  themeToggle.setAttribute("aria-pressed", String(dark));
+  themeToggle.setAttribute("aria-label", action);
+  themeToggle.title = action;
+  themeToggle.querySelector(".theme-toggle-icon").textContent = dark ? "☀" : "☾";
+  themeToggle.querySelector(".theme-toggle-label").textContent = dark ? "亮色" : "暗色";
+}
+
+applyTheme(savedTheme || (themeMedia.matches ? "dark" : "light"));
+themeToggle?.addEventListener("click", () => {
+  savedTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(savedTheme);
+  try { localStorage.setItem(THEME_STORAGE_KEY, savedTheme); } catch { /* theme still applies for this page */ }
+});
+themeMedia.addEventListener("change", (event) => {
+  if (!savedTheme) applyTheme(event.matches ? "dark" : "light");
+});
+window.addEventListener("storage", (event) => {
+  if (event.key !== THEME_STORAGE_KEY) return;
+  savedTheme = readThemePreference();
+  applyTheme(savedTheme || (themeMedia.matches ? "dark" : "light"));
+});
 
 function pageId() {
   const raw = (location.hash || "#/today").replace(/^#\/?/, "");
   const [page, extra] = raw.split("/");
   return {
     page: PAGES.some((item) => item.id === page) ? page : "today",
-    library: extra === "library",
-    itemId: extra && extra !== "library" ? extra : "",
+    itemId: extra || "",
   };
 }
 
@@ -61,21 +107,333 @@ function setError(message) {
   render();
 }
 
-async function api(path, options) {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
+function joinBase(path) {
+  if (!state.serverBase) return path;
+  return `${state.serverBase.replace(/\/$/, "")}${path}`;
+}
+
+function fetchWithTimeout(input, options = {}, timeoutMs = 8000) {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      if (controller) controller.abort();
+      reject(new Error("请求超时。"));
+    }, timeoutMs);
   });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const detail = body.detail;
-    const message = typeof detail === "string" ? detail : detail?.message || "请求失败。";
-    const error = new Error(message);
-    error.status = response.status;
-    error.body = body;
-    throw error;
+  const request = fetch(input, controller ? { ...options, signal: controller.signal } : options);
+  return Promise.race([request, timeout]).finally(() => clearTimeout(timer));
+}
+
+function offlineMessage(path) {
+  const value = String(path || "");
+  if (value.includes("/explain")) return "回家后再解释。";
+  if (value.startsWith("/api/words") || value.startsWith("/api/sentences") || value.startsWith("/api/feed")) {
+    return "词句库要连上家里的电脑才能搜。";
   }
-  return body;
+  return "还没有离线内容，请先在家里打开一次。";
+}
+
+async function rememberGet(path, body) {
+  const snaps = await Offline.allSnapshots();
+  snaps[path] = body;
+  const ops = await Offline.listOps();
+  const applied = ops.reduce((current, op) => Offline.applyOptimistic(current, op).snapshots, snaps);
+  await Offline.putSnapshots(applied);
+  return applied[path] == null ? body : applied[path];
+}
+
+async function api(path, options = {}) {
+  const method = String(options.method || "GET").toUpperCase();
+  const kind = Offline.queueKind(method, path);
+  let payload = null;
+  if (options.body) {
+    try { payload = JSON.parse(options.body); } catch { payload = null; }
+  }
+  if (kind && payload && typeof payload === "object" && !payload.operation_id) {
+    payload.operation_id = Offline.newOperationId();
+  }
+  if (kind === "grade" && payload && state.lesson?.id && !payload.lesson_id) payload.lesson_id = state.lesson.id;
+  const bodyText = payload ? JSON.stringify(payload) : options.body;
+  if (method === "GET" && state.offline) {
+    const cached = await Offline.getSnapshot(path);
+    if (cached) return JSON.parse(JSON.stringify(cached));
+    const missing = new Error(offlineMessage(path));
+    missing.offline = true;
+    throw missing;
+  }
+  try {
+    const response = await fetchWithTimeout(joinBase(path), {
+      ...options,
+      method,
+      body: method === "GET" ? undefined : bodyText,
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    }, method === "GET" ? 8000 : 30000);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = body.detail;
+      const message = typeof detail === "string" ? detail : detail?.message || "请求失败。";
+      const error = new Error(message);
+      error.status = response.status;
+      error.body = body;
+      throw error;
+    }
+    if (method === "GET") {
+      if (!state.pendingSync) state.offline = false;
+      return rememberGet(path, body);
+    }
+    if (!state.conflict) state.offline = false;
+    return body;
+  } catch (error) {
+    if (error.status) throw error;
+    if (method === "GET") {
+      const snap = await Offline.getSnapshot(path);
+      if (snap) {
+        state.offline = true;
+        return JSON.parse(JSON.stringify(snap));
+      }
+      const missing = new Error(offlineMessage(path));
+      missing.offline = true;
+      throw missing;
+    }
+    if (!kind || !payload) {
+      const failed = new Error(offlineMessage(path));
+      failed.offline = true;
+      throw failed;
+    }
+    const entry = await Offline.enqueue({ method, path, body: payload, kind });
+    const applied = Offline.applyOptimistic(await Offline.allSnapshots(), entry);
+    await Offline.putSnapshots(applied.snapshots);
+    state.offline = true;
+    state.pendingSync = await Offline.pendingCount();
+    state.notice = "已记下，回家后写入。";
+    return applied.response;
+  }
+}
+
+function paintSync() {
+  const button = document.querySelector("#sync-button");
+  const note = document.querySelector("#sync-note");
+  const home = document.querySelector("#home-base");
+  if (!button || !note) return;
+  let label = "已同步";
+  if (state.syncing) label = "同步中";
+  else if (state.syncError) label = "同步失败";
+  else if (state.pendingSync) label = `待同步 ${state.pendingSync}`;
+  else if (state.offline) label = "离线";
+  button.textContent = label;
+  button.disabled = state.syncing;
+  button.setAttribute("aria-busy", state.syncing ? "true" : "false");
+  const bits = [];
+  if (state.paidSync) bits.push(state.paidSync);
+  if (state.notice) bits.push(state.notice);
+  if (state.syncError) bits.push(state.syncError);
+  if (state.pendingSync && state.shell) bits.push("卸载应用会丢掉还没写回电脑的记录。");
+  note.textContent = bits.join(" ");
+  note.hidden = !note.textContent;
+  if (home) home.hidden = !state.shell;
+}
+
+async function pullSnapshots() {
+  const readings = await (await fetchWithTimeout(joinBase("/api/readings"))).json();
+  const topics = await (await fetchWithTimeout(joinBase("/api/talk/topics"))).json();
+  const paths = Offline.lessonPaths(readings.items || [], topics.items || []);
+  for (const path of paths) {
+    const response = await fetchWithTimeout(joinBase(path));
+    if (!response.ok) throw new Error("同步后刷新失败。");
+    await Offline.putSnapshot(path, await response.json());
+  }
+}
+
+async function flushQueue() {
+  if (state.syncing) return;
+  state.syncing = true;
+  state.syncError = "";
+  paintSync();
+  try {
+    const ops = await Offline.listOps();
+    for (const op of ops) {
+      if (op.status === "blocked") {
+        state.conflict = op;
+        break;
+      }
+      let response;
+      try {
+        response = await fetchWithTimeout(joinBase(op.path), {
+          method: op.method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(op.body),
+        }, 30000);
+      } catch {
+        state.offline = true;
+        state.syncError = "网络中断，队列还在。连上家里后再同步。";
+        break;
+      }
+      const body = await response.json().catch(() => ({}));
+      if (response.ok || (response.status === 409 && Offline.sameIntent(body, op))) {
+        await Offline.removeOp(op.seq);
+        continue;
+      }
+      if (response.status === 409) {
+        op.status = "blocked";
+        op.error = body;
+        await Offline.updateOp(op);
+        state.conflict = op;
+        break;
+      }
+      const detail = body.detail;
+      state.syncError = (typeof detail === "string" ? detail : detail?.message) || "同步停住了，队列还在。";
+      break;
+    }
+    state.pendingSync = await Offline.pendingCount();
+    if (!state.conflict && !state.syncError && !state.pendingSync) {
+      await pullSnapshots();
+      state.offline = false;
+      state.notice = "";
+      state.paidSync = "";
+      state.allowPaid = false;
+    }
+  } catch (error) {
+    state.syncError = error.message || "同步失败。";
+  } finally {
+    state.syncing = false;
+    state.pendingSync = await Offline.pendingCount();
+    paintSync();
+  }
+}
+
+async function paidPending() {
+  const ops = await Offline.listOps();
+  const snaps = await Offline.allSnapshots();
+  return Offline.paidOrderCount(ops, snaps);
+}
+
+async function considerSync() {
+  state.pendingSync = await Offline.pendingCount();
+  if (!state.pendingSync) {
+    if (!state.offline) pullSnapshots().catch(() => {});
+    paintSync();
+    return;
+  }
+  const paid = await paidPending();
+  if (paid && !state.allowPaid) {
+    state.paidSync = `有 ${paid} 条对话将按现有配置请求模型，同一句不会请求两次。`;
+    paintSync();
+    return;
+  }
+  try {
+    const probe = await fetchWithTimeout(joinBase("/api/today"), {}, 5000);
+    if (!probe.ok) throw new Error("家里的电脑没有应答。");
+  } catch {
+    state.offline = true;
+    paintSync();
+    return;
+  }
+  await flushQueue();
+  if (!state.conflict && !state.syncError) await loadCore();
+}
+
+async function onSyncClick() {
+  if (state.syncing) return;
+  const paid = await paidPending();
+  if (paid && !state.allowPaid) {
+    state.allowPaid = true;
+    state.paidSync = `有 ${paid} 条对话将按现有配置请求模型，同一句不会请求两次。再点一次同步。`;
+    paintSync();
+    return;
+  }
+  state.allowPaid = true;
+  await flushQueue();
+  if (!state.conflict && !state.syncError) await loadCore();
+  else render();
+}
+
+async function acceptServer() {
+  const op = state.conflict;
+  if (!op) return;
+  await Offline.removeOp(op.seq);
+  state.conflict = null;
+  await flushQueue();
+  await loadCore();
+}
+
+async function keepPhone() {
+  const op = state.conflict;
+  if (!op) return;
+  op.body = { ...(op.body || {}), accept_client: true };
+  if (op.body.progress) op.body.progress = { ...op.body.progress, accept_client: true };
+  op.status = "pending";
+  op.error = null;
+  await Offline.updateOp(op);
+  state.conflict = null;
+  await flushQueue();
+  if (!state.conflict) await loadCore();
+  else render();
+}
+
+function renderConflict() {
+  const op = state.conflict;
+  const box = document.createElement("section");
+  box.className = "card conflict-card";
+  const title = document.createElement("h2");
+  title.textContent = "两边改了同一处";
+  const detail = document.createElement("p");
+  const lines = Offline.conflictLines(op.error);
+  const message = op.error?.detail?.message || (typeof op.error?.detail === "string" ? op.error.detail : "另一端已经更新。");
+  detail.textContent = lines.length ? lines.join(" ") : message;
+  const actions = document.createElement("div");
+  actions.className = "row";
+  const drop = document.createElement("button");
+  drop.type = "button";
+  drop.className = "ghost";
+  drop.textContent = "采用电脑的";
+  drop.addEventListener("click", () => { acceptServer().catch((error) => setError(error.message)); });
+  actions.append(drop);
+  if (lines.length) {
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "primary";
+    keep.textContent = "保留手机的";
+    keep.addEventListener("click", () => { keepPhone().catch((error) => setError(error.message)); });
+    actions.append(keep);
+  }
+  box.append(title, detail, actions);
+  return box;
+}
+
+function openHomeBase() {
+  const dialog = document.querySelector("#home-base-dialog");
+  const input = document.querySelector("#home-base-input");
+  const warn = document.querySelector("#home-base-warn");
+  const allow = document.querySelector("#home-base-allow");
+  if (!dialog || !input) return;
+  input.value = state.serverBase || "";
+  warn.textContent = "";
+  allow.checked = false;
+  allow.parentElement.hidden = true;
+  dialog.showModal();
+}
+
+async function saveHomeBase(event) {
+  event.preventDefault();
+  const input = document.querySelector("#home-base-input");
+  const warn = document.querySelector("#home-base-warn");
+  const allow = document.querySelector("#home-base-allow");
+  const parsed = Offline.classifyBase(input.value);
+  if (!parsed.ok) {
+    warn.textContent = parsed.reason;
+    return;
+  }
+  if (!parsed.private && !allow.checked) {
+    warn.textContent = parsed.reason;
+    allow.parentElement.hidden = false;
+    return;
+  }
+  await Offline.metaSet("serverBase", parsed.origin);
+  state.serverBase = parsed.origin;
+  document.querySelector("#home-base-dialog").close();
+  state.allowPaid = false;
+  await considerSync();
 }
 
 let spokenUtterance = null;
@@ -164,7 +522,15 @@ function paintNav() {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "nav-btn" + (item.id === state.page ? " is-on" : "");
-        button.textContent = item.label;
+        button.setAttribute("aria-label", item.label);
+        const icon = document.createElement("span");
+        icon.className = "nav-ico";
+        icon.setAttribute("aria-hidden", "true");
+        icon.textContent = item.icon;
+        const label = document.createElement("span");
+        label.className = "nav-label";
+        label.textContent = item.label;
+        button.append(icon, label);
         button.addEventListener("click", () => go(item.id));
         return button;
       })
@@ -172,6 +538,7 @@ function paintNav() {
   });
   zhToggle.setAttribute("aria-checked", state.hideZh ? "false" : "true");
   document.body.classList.toggle("hide-zh", state.hideZh);
+  paintSync();
 }
 
 function progress() {
@@ -256,6 +623,7 @@ let coreRequest = 0;
 async function loadCore() {
   const request = ++coreRequest;
   const page = state.page;
+  const keepNotice = state.notice;
   state.loading = true;
   state.error = "";
   render();
@@ -265,7 +633,7 @@ async function loadCore() {
     const overview = page === "progress" ? await api("/api/progress") : null;
     const due = page === "today" ? (await api("/api/review/due")).items : [];
     const readings = page === "reading" || page === "today" ? (await api("/api/readings")).items : state.readings;
-    const vocabQueue = page === "vocab" && !state.library ? (await api("/api/vocab/queue")).items : [];
+    const vocabQueue = page === "vocab" ? (await api("/api/vocab/queue")).items : [];
     const talkTopics = page === "talk" ? (await api("/api/talk/topics")).items : [];
     const itemId = route.itemId || "";
     let lesson = state.lesson;
@@ -295,44 +663,14 @@ async function loadCore() {
       today, lesson, dialogue, overview, due, readings, reading, vocabQueue, talkTopics,
       hideZh: Boolean(lesson?.progress?.hide_zh),
     });
-    if (page === "vocab" && state.library) await loadCatalog(true);
   } catch (error) {
     if (request === coreRequest) state.error = error.message;
   } finally {
     if (request === coreRequest) {
       state.loading = false;
+      if (keepNotice && state.pendingSync) state.notice = keepNotice;
       render();
     }
-  }
-}
-
-let catalogRequest = 0;
-let catalogBusy = false;
-
-async function loadCatalog(reset) {
-  if (!reset && catalogBusy) return;
-  const request = ++catalogRequest;
-  catalogBusy = true;
-  const offset = reset ? 0 : state.catalogOffset;
-  const params = new URLSearchParams({ books: state.catalogBook, q: state.catalogQ, offset });
-  if (reset) {
-    state.catalogOffset = 0;
-    state.catalogItems = [];
-  }
-  try {
-    const status = await api("/api/catalog/status");
-    if (request !== catalogRequest) return;
-    state.catalog = status;
-    if (!status.ready) return;
-    const data = await api(`/api/feed?${params}`);
-    if (request !== catalogRequest) return;
-    state.catalogItems = reset ? data.items : state.catalogItems.concat(data.items);
-    state.catalogOffset = offset + data.items.length;
-    state.catalog.total = data.total;
-  } catch (error) {
-    if (request === catalogRequest) state.catalog = { ready: false, hint: error.message, failed: true };
-  } finally {
-    if (request === catalogRequest) catalogBusy = false;
   }
 }
 
@@ -374,6 +712,13 @@ async function submitGradeNow(card, result, patch) {
       method: "POST", body: JSON.stringify(body),
     });
     sessionStorage.removeItem(key);
+    if (saved.pending_sync) {
+      state.notice = "已记下，回家后写入。";
+      state.flipped = false;
+      if (saved.progress) applyProgress(saved.progress);
+      await loadCore();
+      return;
+    }
     if (lesson !== state.lesson) return;
     state.error = "";
     state.flipped = false;
@@ -669,34 +1014,71 @@ function usableMarks(english, marks) {
   return out;
 }
 
+function markButton(text, mark) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "mark mark-" + mark.kind;
+  button.textContent = text;
+  button.setAttribute("aria-expanded", "false");
+  button.setAttribute("aria-haspopup", "dialog");
+  const kindLabel = mark.kind === "grammar" ? "语法" : mark.kind === "phrase" ? "短句" : "生词";
+  button.setAttribute("aria-label", `${kindLabel} ${mark.headword || text}`);
+  if (mark.status === "due") button.classList.add("is-due");
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openGloss(button, mark);
+  });
+  return button;
+}
+
+function appendWordTokens(parent, text) {
+  const pattern = /[A-Za-z]+(?:['’-][A-Za-z]+)*/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > last) parent.append(text.slice(last, match.index));
+    const surface = match[0];
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "word-token";
+    button.textContent = surface;
+    button.setAttribute("aria-expanded", "false");
+    button.setAttribute("aria-haspopup", "dialog");
+    button.setAttribute("aria-label", `单词 ${surface}`);
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openPlainWord(button, surface);
+    });
+    parent.append(button);
+    last = match.index + surface.length;
+  }
+  if (last < text.length) parent.append(text.slice(last));
+}
+
+async function openPlainWord(button, surface) {
+  if (gloss && gloss.anchor === button) {
+    closeGloss();
+    return;
+  }
+  try {
+    const mark = await api(`/api/headwords/${encodeURIComponent(surface)}`);
+    if (!button.isConnected) return;
+    openGloss(button, mark);
+  } catch (error) {
+    setError(error.message);
+  }
+}
+
 function renderAnnotated(english, marks, className) {
   const line = document.createElement("p");
   line.className = className || "english";
   const list = usableMarks(english, marks);
-  if (!list.length) {
-    line.textContent = english;
-    return line;
-  }
   let cursor = 0;
   list.forEach((mark) => {
-    if (mark.start > cursor) line.append(english.slice(cursor, mark.start));
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "mark mark-" + mark.kind;
-    button.textContent = english.slice(mark.start, mark.end);
-    button.setAttribute("aria-expanded", "false");
-    button.setAttribute("aria-haspopup", "dialog");
-    const kindLabel = mark.kind === "grammar" ? "语法" : mark.kind === "phrase" ? "短句" : "生词";
-    button.setAttribute("aria-label", `${kindLabel} ${mark.headword || button.textContent}`);
-    if (mark.status === "due") button.classList.add("is-due");
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openGloss(button, mark);
-    });
-    line.append(button);
+    if (mark.start > cursor) appendWordTokens(line, english.slice(cursor, mark.start));
+    line.append(markButton(english.slice(mark.start, mark.end), mark));
     cursor = mark.end;
   });
-  if (cursor < english.length) line.append(english.slice(cursor));
+  if (cursor < english.length) appendWordTokens(line, english.slice(cursor));
   return line;
 }
 
@@ -796,116 +1178,601 @@ function renderStepNav() {
   return nav;
 }
 
+function todayDoneCount(queue) {
+  return (queue || []).filter((item) => item.status === "done").length;
+}
+
+const LESSON_TONES = ["blue", "mint", "orange", "pink", "violet", "sky"];
+
+function lessonTone(lessonNo) {
+  const value = Number(lessonNo);
+  const index = Number.isFinite(value) && value > 0
+    ? (Math.floor(value) - 1) % LESSON_TONES.length
+    : 0;
+  return `tone-${LESSON_TONES[index]}`;
+}
+
+const HERO_ICON_PATHS = {
+  cap: "M3 9.5 12 5l9 4.5-9 4.5L3 9.5Zm2.2 2.2v3.1c0 1.7 3 3.2 6.8 3.2s6.8-1.5 6.8-3.2v-3.1",
+  book: "M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5V5.5Zm0 0A2.5 2.5 0 0 0 6.5 8H20",
+  clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+  check: "M20 6 9 17l-5-5",
+  info: "M12 10v6M12 7h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+  arrow: "M5 12h14M13 6l6 6-6 6",
+  chevronDown: "m6 9 6 6 6-6",
+  star: "m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1L3.2 9.4l6.1-.9L12 3Z",
+};
+
+function heroIcon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("hero-icon");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.9");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  path.setAttribute("d", HERO_ICON_PATHS[name] || HERO_ICON_PATHS.info);
+  svg.append(path);
+  return svg;
+}
+
+function todayStage(done, total) {
+  if (!total) return "准备开始";
+  if (done >= total) return "全部通关";
+  if (done >= Math.ceil(total * 0.75)) return "最后冲刺";
+  if (done >= Math.ceil(total * 0.4)) return "稳步进阶";
+  if (done > 0) return "已经起步";
+  return "准备开始";
+}
+
+function todayRing(queue) {
+  const total = queue.length;
+  if (!total) return "conic-gradient(var(--ring-track), var(--ring-track))";
+  const step = 360 / total;
+  const gap = Math.min(2.4, step * 0.16);
+  const parts = [];
+  queue.forEach((item, index) => {
+    const start = index * step;
+    const end = start + step - gap;
+    const color = item.status === "done"
+      ? "var(--ring-done)"
+      : item.status === "current"
+        ? "var(--ring-current)"
+        : "var(--ring-unread)";
+    parts.push(`${color} ${start}deg ${end}deg`, `transparent ${end}deg ${start + step}deg`);
+  });
+  return `conic-gradient(from -90deg, ${parts.join(", ")})`;
+}
+
+function todayStatusNode(due) {
+  const hasCards = (due || []).length > 0;
+  const status = document.createElement(hasCards ? "button" : "p");
+  status.className = `today-status${hasCards ? " is-due is-action" : " is-clear"}`;
+  const text = document.createElement("span");
+  text.textContent = hasCards ? `今天有 ${due.length} 张卡待复习` : "今天没有到期复习卡";
+  status.append(heroIcon(hasCards ? "clock" : "check"), text);
+  if (hasCards) {
+    status.type = "button";
+    status.setAttribute("aria-label", `今天有 ${due.length} 张卡待复习，去复习`);
+    status.title = "打开到期复习卡";
+    status.append(heroIcon("chevronDown"));
+    status.addEventListener("click", () => openReviewPopup());
+  }
+  return status;
+}
+
 function renderToday() {
   const root = document.createDocumentFragment();
   const due = state.due || [];
-  let reviewPanel;
-  if (due.length) {
-    const card = due[0];
-    const panel = document.createElement("section");
-    panel.className = "card";
-    panel.innerHTML = `<p class="kicker">到期复习</p>`;
-    const english = document.createElement("p");
-    english.className = "english";
-    english.textContent = due[0].english;
-    panel.append(english);
-    if (state.flipped) {
-      const zh = document.createElement("p");
-      zh.className = "zh";
-      zh.textContent = due[0].chinese;
-      panel.append(zh);
-      const row = document.createElement("div");
-      row.className = "row";
-      [
-        ["forgot", "忘了"],
-        ["fuzzy", "模糊"],
-        ["remembered", "记得"],
-      ].forEach(([id, label]) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "grade " + id;
-        button.textContent = label;
-        button.addEventListener("click", () => submitGrade(card, id));
-        row.append(button);
-      });
-      panel.append(row);
-    } else {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "primary";
-      button.textContent = "翻开";
-      button.addEventListener("click", () => {
-        state.flipped = true;
-        render();
-      });
-      panel.append(button);
-    }
-    reviewPanel = panel;
-  }
+  const dueCount = due.length;
+  const queue = state.today.lessons || [];
+  const total = queue.length || Number(state.today.lesson_total) || 0;
+  const doneCount = todayDoneCount(queue);
   const lesson = document.createElement("section");
   lesson.className = "card today-task";
   const viewingOther = Boolean(state.lesson && state.lesson.id !== state.today.lesson_id);
-  const kicker = document.createElement("p");
-  kicker.className = "kicker";
-  kicker.textContent = viewingOther
-    ? `${state.lesson.level || "CET-4"} · 回去看`
-    : `${state.today.level} · 第 ${state.today.lesson_no} 篇`;
+  const shownNo = viewingOther
+    ? (queue.find((item) => item.id === state.lesson.id)?.lesson_no || state.today.lesson_no)
+    : state.today.lesson_no;
+  const cover = document.createElement("div");
+  cover.className = "today-cover";
+  const mark = document.createElement("div");
+  mark.className = "today-mark";
+  const markIcon = heroIcon("book");
+  markIcon.classList.add("today-mark-icon");
+  const markNo = document.createElement("span");
+  markNo.className = "today-mark-no";
+  markNo.textContent = String(shownNo).padStart(2, "0");
+  mark.append(markIcon, markNo);
+  const body = document.createElement("div");
+  body.className = "today-cover-body";
+  const meta = document.createElement("div");
+  meta.className = "today-meta";
+  const levelPill = document.createElement("span");
+  levelPill.className = "today-pill";
+  levelPill.append(
+    heroIcon("cap"),
+    document.createTextNode(viewingOther ? (state.lesson.level || "CET-4") : state.today.level),
+  );
+  const indexPill = document.createElement("span");
+  indexPill.className = "today-pill is-soft";
+  indexPill.append(
+    heroIcon("book"),
+    document.createTextNode(
+      viewingOther
+        ? "回去看"
+        : `第 ${state.today.lesson_no} / ${state.today.lesson_total || queue.length} 篇`,
+    ),
+  );
+  meta.append(levelPill, indexPill);
   const title = document.createElement("h1");
   title.textContent = viewingOther ? state.lesson.title_zh : state.today.title_zh;
+  const englishTitle = document.createElement("p");
+  englishTitle.className = "today-english-title";
+  englishTitle.textContent = state.lesson?.title || "";
+  const sourceText = document.createElement("span");
+  sourceText.textContent = state.lesson?.source_note || "原创种子课。朗读为系统朗读。";
   const source = document.createElement("p");
-  source.className = "audio-tag";
-  source.textContent = state.lesson?.source_note || "原创种子课。朗读为系统朗读。";
+  source.className = "audio-tag today-source";
+  source.append(heroIcon("info"), sourceText);
+  const note = todayStatusNode(due);
+  body.append(meta, title);
+  if (englishTitle.textContent) body.append(englishTitle);
+  if (total) {
+    const progress = document.createElement("div");
+    progress.className = "today-progress";
+    const progressLabel = document.createElement("p");
+    progressLabel.className = "today-progress-label";
+    const progressText = document.createElement("span");
+    progressText.textContent = `已读完 ${doneCount} / ${total} 篇`;
+    progressLabel.append(heroIcon("book"), progressText);
+    const track = document.createElement("div");
+    track.className = "today-progress-track";
+    const fill = document.createElement("div");
+    fill.className = "today-progress-fill";
+    fill.style.width = `${Math.round((doneCount / total) * 100)}%`;
+    track.append(fill);
+    progress.append(progressLabel, track);
+    body.append(progress);
+  }
+  body.append(note, source);
+  const foot = document.createElement("div");
+  foot.className = "today-foot";
   const action = document.createElement("button");
   action.type = "button";
   action.className = "primary";
+  const actionText = document.createElement("span");
   if (viewingOther) {
-    action.textContent = "回到正在学的课";
+    actionText.textContent = "回到正在学的课";
     action.addEventListener("click", async () => {
       state.openLessonId = "";
       await loadCore();
     });
   } else {
-    action.textContent = state.today.action;
+    actionText.textContent = state.today.action;
     action.addEventListener("click", continueLesson);
   }
-  const note = document.createElement("p");
-  note.className = "audio-tag";
-  note.textContent = due.length ? `今天有 ${due.length} 张卡待复习` : "今天没有到期复习卡";
-  lesson.append(kicker, title, source, note, action);
-  root.append(lesson);
-  if (reviewPanel) root.append(reviewPanel);
-  const queue = state.today.lessons || [];
-  if (queue.length) {
-    const month = document.createElement("section");
-    month.className = "card";
-    const monthTitle = document.createElement("h2");
-    monthTitle.textContent = "阅读";
-    const monthHelp = document.createElement("p");
-    monthHelp.className = "audio-tag";
-    monthHelp.textContent = "每篇都是完整短文。点开就能读，不必按顺序。";
+  action.append(actionText, heroIcon("arrow"));
+  foot.append(action);
+  cover.append(mark, body, foot);
+  lesson.append(cover);
+
+  const energy = document.createElement("section");
+  energy.className = "card today-energy";
+  const ring = document.createElement("div");
+  ring.className = "energy-ring";
+  ring.style.background = todayRing(queue);
+  ring.setAttribute("role", "img");
+  ring.setAttribute("aria-label", `已读完 ${doneCount} 篇，共 ${total} 篇`);
+  const ringCenter = document.createElement("div");
+  ringCenter.className = "energy-ring-center";
+  const ringValue = document.createElement("strong");
+  ringValue.className = "energy-ring-value";
+  ringValue.textContent = String(doneCount);
+  const ringTotal = document.createElement("span");
+  ringTotal.className = "energy-ring-total";
+  ringTotal.textContent = `/ ${total}`;
+  ringCenter.append(ringValue, ringTotal);
+  ring.append(ringCenter);
+  const energyCopy = document.createElement("div");
+  energyCopy.className = "energy-copy";
+  const energyKicker = document.createElement("p");
+  energyKicker.className = "kicker";
+  energyKicker.textContent = "本阶段进度";
+  const energyTitle = document.createElement("h2");
+  energyTitle.textContent = `已读完 ${doneCount} 篇`;
+  const energyNote = document.createElement("p");
+  energyNote.className = "audio-tag energy-note";
+  energyNote.textContent = dueCount
+    ? `还有 ${dueCount} 张卡到期，先复习再继续。`
+    : "今天没有到期复习，按自己的节奏继续。";
+  const chips = document.createElement("div");
+  chips.className = "energy-chips";
+  const levelChip = document.createElement("span");
+  levelChip.className = "energy-chip is-level";
+  levelChip.append(heroIcon("star"), document.createTextNode(todayStage(doneCount, total)));
+  const dueChip = document.createElement("span");
+  dueChip.className = "energy-chip is-due";
+  dueChip.append(
+    heroIcon("clock"),
+    document.createTextNode(dueCount ? `待复习 ${dueCount} 张` : "复习已清空"),
+  );
+  const leftChip = document.createElement("span");
+  leftChip.className = "energy-chip";
+  leftChip.append(
+    heroIcon("book"),
+    document.createTextNode(`剩余 ${Math.max(total - doneCount, 0)} 篇`),
+  );
+  chips.append(levelChip, dueChip, leftChip);
+  energyCopy.append(energyKicker, energyTitle, energyNote, chips);
+  energy.append(ring, energyCopy);
+
+  const page = document.createElement("div");
+  page.className = "today-page";
+  page.append(lesson, energy);
+  if (queue.length) page.append(renderTodayShelf(queue));
+  root.append(page);
+  return root;
+}
+
+function renderTodayShelf(queue) {
+  const shelf = document.createElement("section");
+  shelf.className = "card today-shelf";
+  const head = document.createElement("div");
+  head.className = "today-shelf-head";
+  const intro = document.createElement("div");
+  const monthTitle = document.createElement("h2");
+  monthTitle.textContent = "阅读";
+  const monthHelp = document.createElement("p");
+  monthHelp.className = "audio-tag";
+  monthHelp.textContent = "每篇都是完整短文。点开就能读，不必按顺序。";
+  intro.append(monthTitle, monthHelp);
+  const done = queue.filter((item) => item.status === "done").length;
+  const count = document.createElement("p");
+  count.className = "today-count";
+  count.textContent = `${done} / ${queue.length} 已读完`;
+  head.append(intro, count);
+  shelf.append(head);
+  const titles = { 1: "校园", 2: "工作与出国" };
+  const groups = [];
+  queue.forEach((item) => {
+    const key = titles[item.month] ? item.month : 0;
+    let group = groups.find((entry) => entry.key === key);
+    if (!group) {
+      group = { key, title: titles[key] || "其他", items: [] };
+      groups.push(group);
+    }
+    group.items.push(item);
+  });
+  groups.forEach((group) => {
+    const block = document.createElement("div");
+    block.className = "shelf-group";
+    const label = document.createElement("p");
+    label.className = "shelf-label";
+    label.textContent = group.title;
     const list = document.createElement("ul");
-    list.className = "list";
-    queue.forEach((item) => {
+    list.className = "today-index";
+    group.items.forEach((item) => {
       const row = document.createElement("li");
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "today-lesson-btn is-" + item.status;
+      btn.setAttribute("aria-label", `${item.lesson_no}. ${item.title_zh}，${item.label || "可读"}`);
+      const no = document.createElement("span");
+      no.className = "today-index-no " + lessonTone(item.lesson_no);
+      no.setAttribute("aria-hidden", "true");
+      no.textContent = String(item.lesson_no).padStart(2, "0");
+      const copy = document.createElement("span");
+      copy.className = "today-index-copy";
       const name = document.createElement("p");
       name.className = "english";
-      name.style.fontSize = "1.05rem";
-      name.textContent = `${item.lesson_no}. ${item.title_zh}`;
-      const status = document.createElement("p");
-      status.className = "audio-tag";
-      status.textContent = item.status === "done" ? "已读完 · 点这里再看" : "点这里阅读";
-      btn.append(name, status);
+      name.textContent = item.title_zh;
+      copy.append(name);
+      if (item.status !== "unread") {
+        const status = document.createElement("p");
+        status.className = "audio-tag";
+        status.textContent = item.label || "可读";
+        copy.append(status);
+      }
+      btn.append(no, copy);
       btn.addEventListener("click", () => go("reading", item.id));
       row.append(btn);
       list.append(row);
     });
-    month.append(monthTitle, monthHelp, list);
-    root.append(month);
+    block.append(label, list);
+    shelf.append(block);
+  });
+  return shelf;
+}
+
+const REVIEW_IDLE_MS = 30000;
+let reviewDialog = null;
+let reviewCards = [];
+let reviewTotal = 0;
+let reviewDone = 0;
+let reviewFlipped = false;
+let reviewBusy = false;
+let reviewError = "";
+let reviewAutoShown = false;
+let reviewIdleTimer = null;
+
+function reviewKindLabel(kind) {
+  return { word: "单词", phrase: "短语", grammar: "语法" }[kind] || "复习";
+}
+
+function clearReviewIdleTimer() {
+  if (reviewIdleTimer !== null) {
+    clearTimeout(reviewIdleTimer);
+    reviewIdleTimer = null;
   }
-  return root;
+}
+
+function canAutoReview() {
+  return state.page === "today"
+    && !state.loading
+    && !state.error
+    && !state.conflict
+    && !reviewAutoShown
+    && !reviewDialog?.open
+    && !document.querySelector("dialog[open]")
+    && document.visibilityState === "visible"
+    && (state.due || []).length > 0
+    && !document.activeElement?.matches("input, textarea");
+}
+
+function scheduleReviewPopup() {
+  clearReviewIdleTimer();
+  if (!canAutoReview()) return;
+  reviewIdleTimer = setTimeout(() => {
+    reviewIdleTimer = null;
+    if (!canAutoReview()) return;
+    openReviewPopup();
+  }, REVIEW_IDLE_MS);
+}
+
+function ensureReviewDialog() {
+  if (reviewDialog) return reviewDialog;
+  reviewDialog = document.createElement("dialog");
+  reviewDialog.className = "review-dialog";
+  reviewDialog.setAttribute("aria-labelledby", "review-dialog-title");
+  reviewDialog.innerHTML = `
+    <div class="review-dialog-head">
+      <div>
+        <p class="kicker">到期复习</p>
+        <h2 id="review-dialog-title">翻牌复习</h2>
+      </div>
+      <button type="button" class="review-close" aria-label="关闭复习">×</button>
+    </div>
+    <p class="review-progress"></p>
+    <div class="review-dialog-body"></div>
+  `;
+  reviewDialog.querySelector(".review-close").addEventListener("click", closeReviewPopup);
+  reviewDialog.addEventListener("click", (event) => {
+    if (event.target === reviewDialog) closeReviewPopup();
+  });
+  reviewDialog.addEventListener("close", () => {
+    reviewFlipped = false;
+    reviewBusy = false;
+    reviewError = "";
+  });
+  document.body.append(reviewDialog);
+  return reviewDialog;
+}
+
+function openReviewPopup() {
+  const due = state.due || [];
+  if (!due.length || reviewDialog?.open) return;
+  reviewCards = due.slice();
+  reviewTotal = reviewCards.length;
+  reviewDone = 0;
+  reviewFlipped = false;
+  reviewBusy = false;
+  reviewError = "";
+  reviewAutoShown = true;
+  clearReviewIdleTimer();
+  const dialog = ensureReviewDialog();
+  dialog.showModal();
+  renderReviewPopup();
+}
+
+function closeReviewPopup() {
+  if (reviewDialog?.open) reviewDialog.close();
+  reviewFlipped = false;
+  reviewBusy = false;
+  reviewError = "";
+}
+
+function reviewFaceFront(card) {
+  const face = document.createElement("div");
+  face.className = "review-face review-front";
+  const kind = document.createElement("span");
+  kind.className = "review-kind";
+  kind.textContent = reviewKindLabel(card.kind);
+  const word = document.createElement("p");
+  word.className = "review-word";
+  word.textContent = card.english || "";
+  face.append(kind, word);
+  if (card.phonetic) {
+    const phonetic = document.createElement("p");
+    phonetic.className = "review-phonetic";
+    phonetic.textContent = card.phonetic;
+    face.append(phonetic);
+  }
+  const hint = document.createElement("p");
+  hint.className = "review-front-hint";
+  hint.textContent = "点一下，看看它的意思和例句";
+  face.append(hint);
+  return face;
+}
+
+function reviewFaceBack(card) {
+  const face = document.createElement("div");
+  face.className = "review-face review-back";
+  const meaning = document.createElement("p");
+  meaning.className = "review-meaning";
+  meaning.textContent = card.chinese || "";
+  face.append(meaning);
+  if (card.note_zh) {
+    const note = document.createElement("p");
+    note.className = "review-note";
+    note.textContent = card.note_zh;
+    face.append(note);
+  }
+  if (card.example_en || card.example_zh) {
+    const example = document.createElement("div");
+    example.className = "review-example";
+    if (card.example_en) {
+      const en = document.createElement("p");
+      en.className = "review-example-en";
+      en.textContent = card.example_en;
+      example.append(en);
+    }
+    if (card.example_zh) {
+      const zh = document.createElement("p");
+      zh.className = "review-example-zh";
+      zh.textContent = card.example_zh;
+      example.append(zh);
+    }
+    face.append(example);
+  }
+  if (card.lesson_title_zh) {
+    const source = document.createElement("p");
+    source.className = "review-source";
+    source.textContent = `来自：${card.lesson_title_zh}`;
+    face.append(source);
+  }
+  return face;
+}
+
+function renderReviewPopup() {
+  if (!reviewDialog || !reviewDialog.open) return;
+  const progress = reviewDialog.querySelector(".review-progress");
+  const body = reviewDialog.querySelector(".review-dialog-body");
+  body.replaceChildren();
+  if (!reviewCards.length) {
+    progress.textContent = `${reviewTotal} / ${reviewTotal} 张`;
+    const done = document.createElement("div");
+    done.className = "review-done";
+    const icon = document.createElement("span");
+    icon.className = "review-done-icon";
+    icon.append(heroIcon("check"));
+    const title = document.createElement("h3");
+    title.textContent = reviewTotal ? "今天要复习的卡都过完了" : "今天没有到期复习卡";
+    const note = document.createElement("p");
+    note.textContent = reviewTotal ? "明天再来看看，或者去阅读下一篇。" : "先继续读今天的内容。";
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "primary";
+    close.textContent = "关闭";
+    close.addEventListener("click", closeReviewPopup);
+    done.append(icon, title, note, close);
+    body.append(done);
+    return;
+  }
+  const card = reviewCards[0];
+  progress.textContent = `第 ${reviewDone + 1} / ${reviewTotal} 张`;
+  const flip = document.createElement("button");
+  flip.type = "button";
+  flip.className = "review-flip" + (reviewFlipped ? " is-flipped" : "");
+  flip.setAttribute("aria-label", reviewFlipped ? "返回英文面" : "翻开看解释");
+  const inner = document.createElement("div");
+  inner.className = "review-flip-inner";
+  inner.append(reviewFaceFront(card), reviewFaceBack(card));
+  flip.append(inner);
+  flip.addEventListener("click", () => {
+    if (reviewBusy) return;
+    reviewFlipped = !reviewFlipped;
+    renderReviewPopup();
+  });
+  body.append(flip);
+  if (reviewFlipped) {
+    const actions = document.createElement("div");
+    actions.className = "review-actions";
+    [
+      ["forgot", "忘了"],
+      ["fuzzy", "模糊"],
+      ["remembered", "记得"],
+    ].forEach(([id, label]) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "grade " + id;
+      button.textContent = label;
+      button.disabled = reviewBusy;
+      button.addEventListener("click", () => gradeReviewPopup(id, button));
+      actions.append(button);
+    });
+    body.append(actions);
+  } else {
+    const hint = document.createElement("p");
+    hint.className = "review-hint";
+    hint.textContent = "先想一想，再点卡片翻开。";
+    body.append(hint);
+  }
+  if (reviewError) {
+    const error = document.createElement("p");
+    error.className = "review-error";
+    error.textContent = reviewError;
+    body.append(error);
+  }
+}
+
+async function gradeReviewPopup(result, button) {
+  if (reviewBusy || !reviewCards.length) return;
+  const card = reviewCards[0];
+  const expressionId = card.expression_id || card.id;
+  reviewBusy = true;
+  reviewError = "";
+  reviewDialog.querySelectorAll(".review-actions .grade").forEach((item) => {
+    item.disabled = true;
+  });
+  if (button) button.textContent = "保存中…";
+  try {
+    const saved = await api(`/api/review/cards/${encodeURIComponent(expressionId)}/result`, {
+      method: "POST",
+      body: JSON.stringify({
+        result,
+        operation_id: Offline.newOperationId(),
+        expected_due: card.due_at,
+      }),
+    });
+    if (saved.pending_sync) state.notice = "已记下，回家后写入。";
+    state.due = (state.due || []).filter((item) => (item.expression_id || item.id) !== expressionId);
+    if (state.today) state.today.due_count = state.due.length;
+    reviewCards.shift();
+    reviewDone += 1;
+    reviewFlipped = false;
+    reviewBusy = false;
+    paintTodayReviewStatus();
+    paintSync();
+    renderReviewPopup();
+  } catch (error) {
+    reviewBusy = false;
+    reviewError = error.message || "保存失败，请重试。";
+    renderReviewPopup();
+  }
+}
+
+function paintTodayReviewStatus() {
+  const due = state.due || [];
+  if (state.today) state.today.due_count = due.length;
+  const status = document.querySelector(".today-status");
+  if (status) status.replaceWith(todayStatusNode(due));
+  const dueChip = document.querySelector(".energy-chip.is-due");
+  if (dueChip) {
+    dueChip.replaceChildren(
+      heroIcon(due.length ? "clock" : "check"),
+      document.createTextNode(due.length ? `待复习 ${due.length} 张` : "复习已清空"),
+    );
+  }
+  const energyNote = document.querySelector(".energy-note");
+  if (energyNote) {
+    energyNote.textContent = due.length
+      ? `还有 ${due.length} 张卡到期，先复习再继续。`
+      : "今天没有到期复习，按自己的节奏继续。";
+  }
 }
 
 function renderRecap() {
@@ -978,29 +1845,6 @@ function renderRecap() {
 
 function renderVocab() {
   const root = document.createDocumentFragment();
-  const tabs = document.createElement("div");
-  tabs.className = "row vocab-tabs";
-  [
-    ["lesson", "待复习"],
-    ["library", "词句库"],
-  ].forEach(([id, label]) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "chip" + ((id === "library") === state.library ? " is-on" : "");
-    button.textContent = label;
-    button.addEventListener("click", () => {
-      state.library = id === "library";
-      state.flipped = false;
-      if (state.library) loadCatalog(true).then(render);
-      else render();
-    });
-    tabs.append(button);
-  });
-  root.append(tabs);
-  if (state.library) {
-    root.append(renderLibrary());
-    return root;
-  }
   const items = state.vocabQueue || [];
   if (!items.length) {
     root.append(banner("empty", "这些词都标过会了。到期漏出时会再出现。"));
@@ -1142,6 +1986,54 @@ function fillAsk(template, fallback, swap) {
   return template.replaceAll("{en}", swap.en || "").replaceAll("{zh}", swap.zh || "");
 }
 
+function exampleKind(kind) {
+  if (kind === "grammar") return "grammar";
+  if (kind === "phrase") return "phrase";
+  return "vocab";
+}
+
+function fillExample(node, sentence, terms, kind) {
+  node.replaceChildren();
+  const text = sentence || "";
+  const needles = [...new Set((terms || []).map((term) => String(term || "").trim()).filter(Boolean))]
+    .sort((a, b) => b.length - a.length);
+  if (!text || !needles.length) {
+    node.textContent = text;
+    return;
+  }
+  const lower = text.toLowerCase();
+  let cursor = 0;
+  while (cursor < text.length) {
+    let best = null;
+    needles.forEach((needle) => {
+      const target = needle.toLowerCase();
+      let from = cursor;
+      while (from < text.length) {
+        const at = lower.indexOf(target, from);
+        if (at < 0) break;
+        const before = at === 0 || /[^a-z0-9]/i.test(text[at - 1]);
+        const afterAt = at + needle.length;
+        const after = afterAt >= text.length || /[^a-z0-9]/i.test(text[afterAt]);
+        if (before && after && (!best || at < best.at || (at === best.at && needle.length > best.needle.length))) {
+          best = { at, needle };
+          break;
+        }
+        from = at + 1;
+      }
+    });
+    if (!best) {
+      node.append(text.slice(cursor));
+      break;
+    }
+    if (best.at > cursor) node.append(text.slice(cursor, best.at));
+    const hit = document.createElement("span");
+    hit.className = "example-hit example-hit-" + exampleKind(kind);
+    hit.textContent = text.slice(best.at, best.at + best.needle.length);
+    node.append(hit);
+    cursor = best.at + best.needle.length;
+  }
+}
+
 function teachLabel(text) {
   const label = document.createElement("p");
   label.className = "teach-label";
@@ -1226,7 +2118,7 @@ function renderGrammarTeach(item) {
 
   function refreshAsk() {
     const english = askEn();
-    en.textContent = english;
+    fillExample(en, english, [item.english, selected && selected.en], item.kind);
     zh.textContent = askZh();
     speak.dataset.speak = english;
     swapButtons.forEach((button) => {
@@ -1241,23 +2133,21 @@ function renderGrammarTeach(item) {
   if (teach.replies && teach.replies.length) block.append(replyBox);
   if (swaps.length) block.append(swapBox);
   if (teach.why_title || (teach.why_lines && teach.why_lines.length)) {
-    const details = document.createElement("details");
-    details.className = "teach-why";
-    const summary = document.createElement("summary");
-    summary.textContent = teach.why_title || "为什么？";
-    details.append(summary);
+    const why = document.createElement("section");
+    why.className = "teach-why";
+    const title = document.createElement("p");
+    title.className = "teach-why-title";
+    title.textContent = teach.why_title || "为什么？";
+    why.append(title);
     (teach.why_lines || []).forEach((lineText) => {
       const p = document.createElement("p");
       p.className = "teach-why-line";
       p.textContent = lineText;
-      details.append(p);
+      why.append(p);
     });
-    details.addEventListener("toggle", () => {
-      if (details.open) details.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    });
-    block.append(details);
+    block.append(why);
   }
-  block.append(renderGrammarMore(item));
+  block.append(renderGrammarMore(item, true));
   return block;
 }
 
@@ -1265,12 +2155,15 @@ function grammarExplainEntry(id) {
   return state.grammarExplain[id] || { status: "", text: "", message: "", question: "" };
 }
 
-function renderGrammarMore(item) {
+function renderGrammarMore(item, autoExplain) {
   const box = document.createElement("div");
   box.className = "teach-more";
   const start = document.createElement("button");
   start.type = "button";
   start.className = "teach-more-btn";
+  start.setAttribute("aria-label", "更详细一点");
+  start.title = "更详细一点";
+  start.append(strokeIcon("M4 7h16M4 12h16M4 17h10"));
   const out = document.createElement("div");
   let askOpen = false;
 
@@ -1280,7 +2173,10 @@ function renderGrammarMore(item) {
     out.replaceChildren();
     start.hidden = Boolean(current.text);
     start.disabled = busy;
-    start.textContent = busy && !current.text ? "正在请 DeepSeek 讲…" : "更详细一点";
+    row.hidden = start.hidden && !row.querySelector(".speak");
+    if (autoExplain && busy && !current.text) {
+      out.append(banner("loading", "正在对照讲解…"));
+    }
     if (current.text) {
       out.append(renderAiPanel(item, current, busy));
     }
@@ -1409,9 +2305,15 @@ function renderGrammarMore(item) {
   start.addEventListener("click", () => {
     requestExplain("").catch(() => {});
   });
+  if (autoExplain && !grammarExplainEntry(item.id).status) {
+    queueMicrotask(() => {
+      if (!grammarExplainEntry(item.id).status) requestExplain("").catch(() => {});
+    });
+  }
   const row = document.createElement("div");
   row.className = "teach-more-row";
-  row.append(start, speakButton(item.english));
+  row.append(start);
+  if (!autoExplain && item.example_en) row.append(speakButton(item.example_en));
   box.append(row, out);
   paint();
   return box;
@@ -1429,10 +2331,15 @@ function renderTeachCard(item, index, total) {
   const english = document.createElement("p");
   english.className = "english vocab-word";
   english.textContent = item.english;
+  const wordLine = document.createElement("div");
+  wordLine.className = "teach-word-line";
+  const wordSpeak = speakButton(item.english);
+  wordSpeak.setAttribute("aria-label", `朗读 ${item.english}`);
+  wordLine.append(english, wordSpeak);
   const meaning = document.createElement("p");
   meaning.className = "teach-meaning";
   meaning.textContent = item.chinese;
-  face.append(visual, english);
+  face.append(visual, wordLine);
   if (item.phonetic) {
     const ipa = document.createElement("p");
     ipa.className = "teach-ipa";
@@ -1463,7 +2370,7 @@ function renderTeachCard(item, index, total) {
       title.textContent = "例句";
       const en = document.createElement("p");
       en.className = "teach-example";
-      en.textContent = item.example_en;
+      fillExample(en, item.example_en, [item.english], item.kind);
       example.append(title, en);
       if (item.example_zh) {
         const zh = document.createElement("p");
@@ -1532,7 +2439,7 @@ function renderRecallCard(item, index, total) {
       title.textContent = "例句";
       const en = document.createElement("p");
       en.className = "teach-example";
-      en.textContent = item.example_en;
+      fillExample(en, item.example_en, [item.english], item.kind);
       example.append(title, en);
       if (item.example_zh) {
         const zh = document.createElement("p");
@@ -1593,74 +2500,52 @@ function renderRecallCard(item, index, total) {
   return card;
 }
 
-function renderLibrary() {
-  const panel = document.createElement("section");
-  panel.className = "card library-card";
-  if (!state.catalog) return banner("loading", "正在打开词句库…");
-  if (!state.catalog.ready) {
-    const empty = banner("empty", state.catalog.hint || "还没有词库。", state.catalog.failed && (() => loadCatalog(true).then(render)));
-    return empty;
-  }
-  const search = document.createElement("input");
-  search.className = "search";
-  search.type = "search";
-  search.placeholder = "搜英文或中文";
-  search.value = state.catalogQ;
-  search.addEventListener("input", () => {
-    state.catalogQ = search.value;
-    loadCatalog(true).then(render);
-  });
-  const books = document.createElement("div");
-  books.className = "row";
-  ["travel", "business", "reading"].forEach((id) => {
-    const names = { travel: "旅行", business: "商务", reading: "阅读" };
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "chip" + (state.catalogBook === id ? " is-on" : "");
-    button.textContent = names[id];
-    button.addEventListener("click", () => {
-      state.catalogBook = id;
-      loadCatalog(true).then(render);
-    });
-    books.append(button);
-  });
-  const list = document.createElement("ul");
-  list.className = "list library-list";
-  state.catalogItems.forEach((item) => {
-    const row = document.createElement("li");
-    const en = document.createElement("p");
-    en.className = "english";
-    en.textContent = item.english;
-    const zh = document.createElement("p");
-    zh.className = "zh can-hide";
-    zh.textContent = item.chinese;
-    row.append(en, zh);
-    if (item.phonetic || item.pos) {
-      const meta = document.createElement("p");
-      meta.className = "kicker";
-      meta.textContent = [item.phonetic, item.pos].filter(Boolean).join("  ");
-      row.append(meta);
+function readingLessonMeta(id) {
+  return (state.today?.lessons || []).find((item) => item.id === id) || null;
+}
+
+function groupLessons(items) {
+  const titles = { 1: "校园", 2: "工作与出国" };
+  const groups = [];
+  items.forEach((item, index) => {
+    const meta = readingLessonMeta(item.id);
+    const key = meta && titles[meta.month] ? meta.month : 0;
+    let group = groups.find((entry) => entry.key === key);
+    if (!group) {
+      group = { key, title: titles[key] || "其他", items: [] };
+      groups.push(group);
     }
-    row.append(speakButton(item.english));
-    list.append(row);
+    group.items.push({ item, index, meta });
   });
-  panel.append(search, books, list);
-  if (!state.catalogItems.length && !catalogBusy) panel.append(banner("empty", "没有匹配的词句，试试其他关键词。"));
-  if (state.catalogItems.length < (state.catalog.total || 0)) {
-    const more = document.createElement("button");
-    more.type = "button";
-    more.className = "ghost";
-    more.textContent = "再看 7 条";
-    more.addEventListener("click", () => loadCatalog(false).then(render));
-    panel.append(more);
-  }
-  return panel;
+  return groups;
+}
+
+function appendShelfGroups(parent, groups, makeCard) {
+  groups.forEach((group) => {
+    const block = document.createElement("div");
+    block.className = "shelf-group";
+    if (groups.length > 1) {
+      const label = document.createElement("p");
+      label.className = "shelf-label";
+      label.textContent = group.title;
+      block.append(label);
+    }
+    const list = document.createElement("ul");
+    list.className = "today-index";
+    group.items.forEach((entry) => list.append(makeCard(entry)));
+    block.append(list);
+    parent.append(block);
+  });
 }
 
 function renderReadingList() {
   const root = document.createDocumentFragment();
-  const card = document.createElement("section");
-  card.className = "card";
+  const items = state.readings || [];
+  const shelf = document.createElement("section");
+  shelf.className = "card today-shelf reading-shelf";
+  const head = document.createElement("div");
+  head.className = "today-shelf-head";
+  const intro = document.createElement("div");
   const kicker = document.createElement("p");
   kicker.className = "kicker";
   kicker.textContent = "阅读";
@@ -1668,62 +2553,102 @@ function renderReadingList() {
   title.textContent = "长篇精读";
   const help = document.createElement("p");
   help.className = "audio-tag";
-  help.textContent = "每篇是完整短文。浅蓝虚线是词汇，紫色实线是语法，短句另有划线。没标的都按不会。会了的下一篇不再划出，到期会再漏出来。";
-  card.append(kicker, title, help);
-  const list = document.createElement("ul");
-  list.className = "list";
-  (state.readings || []).forEach((item, index) => {
+  help.textContent = "每个单词都能点开。浅蓝虚线是词汇，紫色实线是语法，短句另有划线。标会后不再划出，到期会再漏出来。";
+  intro.append(kicker, title, help);
+  const done = items.filter((item) => item.done).length;
+  const count = document.createElement("p");
+  count.className = "today-count";
+  count.textContent = items.length ? `${done} / ${items.length} 已读完` : "";
+  head.append(intro, count);
+  shelf.append(head);
+  if (!items.length) {
+    shelf.append(banner("empty", "还没有文章。"));
+    root.append(shelf);
+    return root;
+  }
+  appendShelfGroups(shelf, groupLessons(items), ({ item, index, meta }) => {
     const row = document.createElement("li");
+    const status = item.done ? "done" : "unread";
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "today-lesson-btn is-" + (item.done ? "done" : "unread");
+    btn.className = "today-lesson-btn is-" + status;
+    const no = meta?.lesson_no || index + 1;
+    btn.setAttribute("aria-label", `${no}. ${item.title_zh}，${item.word_count} 词，还剩 ${item.mark_visible} 处划线`);
+    const badge = document.createElement("span");
+    badge.className = "today-index-no " + lessonTone(no);
+    badge.setAttribute("aria-hidden", "true");
+    badge.textContent = String(no).padStart(2, "0");
+    const copy = document.createElement("span");
+    copy.className = "today-index-copy";
     const name = document.createElement("p");
     name.className = "english";
-    name.style.fontSize = "1.05rem";
-    name.textContent = `${index + 1}. ${item.title_zh}`;
-    const meta = document.createElement("p");
-    meta.className = "audio-tag";
-    meta.textContent = `${item.word_count} 词 · 还剩 ${item.mark_visible} 处划线`;
-    btn.append(name, meta);
+    name.textContent = item.title_zh;
+    const metaLine = document.createElement("p");
+    metaLine.className = "audio-tag";
+    metaLine.textContent = item.done
+      ? `${item.word_count} 词 · 已读完`
+      : `${item.word_count} 词 · 还剩 ${item.mark_visible} 处划线`;
+    copy.append(name, metaLine);
+    btn.append(badge, copy);
     btn.addEventListener("click", () => go("reading", item.id));
     row.append(btn);
-    list.append(row);
+    return row;
   });
-  if (!(state.readings || []).length) card.append(banner("empty", "还没有文章。"));
-  else card.append(list);
-  root.append(card);
+  root.append(shelf);
   return root;
 }
 
 function renderReadingArticle(article) {
   const root = document.createDocumentFragment();
   const passage = article.passage || {};
-  const card = document.createElement("section");
-  card.className = "card passage-card";
-  const back = document.createElement("button");
-  back.type = "button";
-  back.className = "ghost";
-  back.textContent = "返回文章列表";
-  back.addEventListener("click", () => go("reading"));
-  const kicker = document.createElement("p");
-  kicker.className = "kicker";
-  const words = (passage.paragraphs || []).reduce((sum, para) => sum + (para.english || "").split(/\s+/).filter(Boolean).length, 0);
-  kicker.textContent = `阅读 · ${article.level || "CET-4"} · 约 ${words} 词`;
-  const title = document.createElement("h1");
-  title.textContent = passage.title_zh || article.title_zh || "短文";
-  const help = document.createElement("p");
-  help.className = "audio-tag";
-  help.textContent = "浅蓝虚线是词汇，紫色实线是语法，短句也有划线。没标的都按不会，点开标会即可。朗读是这台设备的系统语音，不是录音。";
   const paragraphs = passage.paragraphs || [];
+  const words = paragraphs.reduce((sum, para) => sum + (para.english || "").split(/\s+/).filter(Boolean).length, 0);
   const articleId = article.id || passage.title_zh || article.title_zh || "reading";
   if (state.readingArticleId !== articleId) {
     state.readingArticleId = articleId;
     state.readingIndex = 0;
   }
-  card.append(back, kicker, title, help);
+  const meta = readingLessonMeta(article.id);
+  const cover = document.createElement("section");
+  cover.className = "card reading-cover";
+  const layout = document.createElement("div");
+  layout.className = "today-cover";
+  const mark = document.createElement("p");
+  mark.className = "today-mark";
+  mark.textContent = String(meta?.lesson_no || 1).padStart(2, "0");
+  const body = document.createElement("div");
+  body.className = "today-cover-body";
+  const kicker = document.createElement("p");
+  kicker.className = "kicker";
+  kicker.textContent = `阅读 · ${article.level || "CET-4"} · 约 ${words} 词`;
+  const title = document.createElement("h1");
+  title.textContent = passage.title_zh || article.title_zh || "短文";
+  const help = document.createElement("p");
+  help.className = "audio-tag";
+  help.textContent = "每个单词都能点开。浅蓝虚线是词汇，紫色实线是语法，短句另有划线。朗读是这台设备的系统语音，不是录音。";
+  body.append(kicker, title, help);
+  if (paragraphs.length) {
+    const index = Math.min(Math.max(0, state.readingIndex || 0), paragraphs.length - 1);
+    const dots = document.createElement("div");
+    dots.className = "today-dots";
+    dots.setAttribute("aria-hidden", "true");
+    paragraphs.forEach((_, dotIndex) => {
+      const dot = document.createElement("span");
+      dot.className = "today-dot" + (dotIndex === index ? " is-current" : dotIndex < index ? " is-done" : "");
+      dots.append(dot);
+    });
+    body.append(dots);
+  }
+  layout.append(mark, body);
+  cover.append(layout);
+  const page = document.createElement("div");
+  page.className = "reading-article";
+  page.append(cover);
+  const card = document.createElement("section");
+  card.className = "card passage-card";
   if (!paragraphs.length) {
     card.append(banner("empty", "这篇短文还没有正文。"));
-    root.append(card);
+    page.append(card);
   } else {
     const index = Math.min(Math.max(0, state.readingIndex || 0), paragraphs.length - 1);
     state.readingIndex = index;
@@ -1736,7 +2661,7 @@ function renderReadingArticle(article) {
       speakButton(para.english)
     );
     card.append(block);
-    root.append(cardDeck(card, index, paragraphs.length, next => {
+    page.append(cardDeck(card, index, paragraphs.length, next => {
       state.readingIndex = next;
       render();
       view.querySelector(".study-deck")?.scrollIntoView({
@@ -1745,72 +2670,15 @@ function renderReadingArticle(article) {
       });
     }, "阅读"));
   }
-  const quiz = document.createElement("section");
-  quiz.className = "card quiz-card";
-  const quizKicker = document.createElement("p");
-  quizKicker.className = "kicker";
-  quizKicker.textContent = "理解题";
-  const quizTitle = document.createElement("h1");
-  quizTitle.textContent = "读完选一选";
-  const quizHelp = document.createElement("p");
-  quizHelp.className = "audio-tag";
-  quizHelp.textContent = "对照上面的文章。选错了可以再选。";
-  quiz.append(quizKicker, quizTitle, quizHelp);
-  const results = { ...(progress()?.question_results || {}) };
-  const letters = "ABCDE";
-  (article.questions || []).forEach((question, index) => {
-    const wrap = document.createElement("div");
-    wrap.className = "quiz-block";
-    const num = document.createElement("p");
-    num.className = "quiz-num";
-    num.textContent = `第 ${index + 1} 题 · 共 ${article.questions.length} 题`;
-    const prompt = document.createElement("h2");
-    prompt.textContent = question.prompt_en;
-    const zh = document.createElement("p");
-    zh.className = "zh can-hide";
-    zh.textContent = question.prompt_zh;
-    wrap.append(num, prompt, zh);
-    question.options.forEach((option, optionIndex) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "choice";
-      const saved = results[question.id];
-      if (saved?.choice === option.id) {
-        button.classList.add(saved.correct ? "ok" : "bad", "is-on");
-      }
-      const key = document.createElement("span");
-      key.className = "choice-key";
-      key.textContent = letters[optionIndex] || String(optionIndex + 1);
-      const en = document.createElement("span");
-      en.className = "choice-en";
-      en.textContent = option.en;
-      button.append(key, en);
-      if (option.zh) {
-        const zhOpt = document.createElement("span");
-        zhOpt.className = "zh can-hide choice-zh";
-        zhOpt.textContent = option.zh;
-        button.append(zhOpt);
-      }
-      button.addEventListener("click", async () => {
-        results[question.id] = {
-          choice: option.id,
-          correct: option.id === question.answer_id,
-        };
-        await saveProgress({ step: "listen", question_results: results });
-        render();
-      });
-      wrap.append(button);
-    });
-    quiz.append(wrap);
-  });
-  const doneWrap = document.createElement("div");
-  doneWrap.className = "talk-actions";
+  const finish = document.createElement("p");
+  finish.className = "reading-finish";
   const done = document.createElement("button");
   done.type = "button";
   const already = article.progress?.step === "done";
-  done.className = already ? "ghost" : "primary";
-  done.textContent = already ? "已经读完" : "读完了";
-  if (!already) {
+  done.className = already ? "reading-done is-done" : "reading-done";
+  done.textContent = already ? "Finished" : "Finish";
+  if (already) done.disabled = true;
+  else {
     done.addEventListener("click", async () => {
       try {
         await saveProgress({ step: "done" });
@@ -1820,9 +2688,15 @@ function renderReadingArticle(article) {
       }
     });
   }
-  doneWrap.append(done);
-  quiz.append(doneWrap);
-  root.append(quiz);
+  const back = document.createElement("button");
+  back.type = "button";
+  back.className = "reading-back";
+  back.textContent = "⬅ Back";
+  back.setAttribute("aria-label", "返回文章列表");
+  back.addEventListener("click", () => go("reading"));
+  finish.append(back, done);
+  page.append(finish);
+  root.append(page);
   return root;
 }
 
@@ -1832,10 +2706,159 @@ function renderReading() {
   return renderReadingList();
 }
 
+let voiceCall = null;
+
+function stopVoice() {
+  const call = voiceCall;
+  voiceCall = null;
+  if (!call) return;
+  call.closed = true;
+  try { call.processor && call.processor.disconnect(); } catch { /* already stopped */ }
+  try { call.source && call.source.disconnect(); } catch { /* already stopped */ }
+  try { call.stream && call.stream.getTracks().forEach((track) => track.stop()); } catch { /* already stopped */ }
+  try { call.socket && call.socket.readyState < 2 && call.socket.close(); } catch { /* already closed */ }
+  try { call.audio && call.audio.close(); } catch { /* already closed */ }
+}
+
+function floatToPcm16(samples, fromRate, toRate) {
+  const ratio = fromRate / toRate;
+  const length = Math.max(0, Math.floor(samples.length / ratio));
+  const bytes = new Uint8Array(length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < length; i += 1) {
+    const sample = Math.max(-1, Math.min(1, samples[Math.floor(i * ratio)] || 0));
+    view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+  }
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function playPcm16(call, b64) {
+  if (!call.audio || call.closed) return;
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  const view = new DataView(bytes.buffer);
+  const count = Math.floor(bytes.length / 2);
+  if (!count) return;
+  const buffer = call.audio.createBuffer(1, count, 24000);
+  const channel = buffer.getChannelData(0);
+  for (let i = 0; i < count; i += 1) channel[i] = view.getInt16(i * 2, true) / 0x8000;
+  const node = call.audio.createBufferSource();
+  node.buffer = buffer;
+  node.connect(call.audio.destination);
+  const now = call.audio.currentTime;
+  if (call.playAt < now) call.playAt = now;
+  node.start(call.playAt);
+  call.playAt += buffer.duration;
+}
+
+function beginVoice(lessonId, button, area, heard, reply) {
+  stopVoice();
+  const call = { closed: false, playAt: 0, heard: "", reply: "" };
+  voiceCall = call;
+  button.disabled = true;
+  button.textContent = "正在打开麦克风…";
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const socket = new WebSocket(`${scheme}://${location.host}/api/voice/ws?lesson_id=${encodeURIComponent(lessonId)}`);
+  call.socket = socket;
+  socket.addEventListener("message", (event) => {
+    if (call.closed) return;
+    let body = {};
+    try { body = JSON.parse(event.data); } catch { return; }
+    if (body.type === "ready") {
+      button.disabled = false;
+      button.textContent = "说完了";
+      button.onclick = () => {
+        button.disabled = true;
+        button.textContent = "对方在说…";
+        if (socket.readyState === 1) socket.send(JSON.stringify({ type: "commit" }));
+        try { call.processor && call.processor.disconnect(); } catch { /* stopped */ }
+        try { call.stream && call.stream.getTracks().forEach((track) => track.stop()); } catch { /* stopped */ }
+      };
+      return;
+    }
+    if (body.type === "heard") heard.textContent = body.delta || heard.textContent;
+    if (body.type === "heard_done") {
+      call.heard = body.text || call.heard;
+      heard.textContent = call.heard ? `听到：${call.heard}` : "没有听清。可以再说一次，或改用打字。";
+      if (call.heard) {
+        area.value = call.heard;
+        state.talkDraft = call.heard;
+      }
+    }
+    if (body.type === "reply") {
+      call.reply += body.delta || "";
+      reply.textContent = call.reply;
+    }
+    if (body.type === "audio") playPcm16(call, body.audio || "");
+    if (body.type === "done" || body.type === "error") {
+      const wait = call.audio ? Math.max(0, call.playAt - call.audio.currentTime) : 0;
+      const message = body.type === "error" ? body.message : "";
+      const heardText = call.heard;
+      window.setTimeout(async () => {
+        stopVoice();
+        if (message) setError(message);
+        else if (heardText) {
+          try {
+            state.dialogue = await api(`/api/dialogue/${lessonId}/order`, {
+              method: "POST",
+              body: JSON.stringify({ text: heardText, expected_revision: progress()?.revision }),
+            });
+            state.lesson.progress = state.dialogue.progress;
+            state.talkJustSubmitted = true;
+            render();
+          } catch (error) {
+            setError(error.message);
+          }
+        } else render();
+      }, wait * 1000 + 80);
+    }
+  });
+  socket.addEventListener("error", () => {
+    if (!call.closed) setError("实时语音没有连上。还可以打字练习。");
+  });
+  navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
+    .then((stream) => {
+      if (call.closed) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      call.stream = stream;
+      const audio = new AudioContext();
+      call.audio = audio;
+      const source = audio.createMediaStreamSource(stream);
+      const processor = audio.createScriptProcessor(4096, 1, 1);
+      const mute = audio.createGain();
+      mute.gain.value = 0;
+      processor.onaudioprocess = (chunk) => {
+        if (call.closed || socket.readyState !== 1 || button.textContent !== "说完了") return;
+        const pcm = floatToPcm16(chunk.inputBuffer.getChannelData(0), audio.sampleRate, 16000);
+        if (pcm) socket.send(JSON.stringify({ type: "audio", audio: pcm }));
+      };
+      source.connect(processor);
+      processor.connect(mute);
+      mute.connect(audio.destination);
+      call.source = source;
+      call.processor = processor;
+    })
+    .catch(() => {
+      stopVoice();
+      setError("浏览器没有允许麦克风。还可以打字练习。");
+    });
+}
+
 function renderTalkTopics() {
   const root = document.createDocumentFragment();
-  const card = document.createElement("section");
-  card.className = "card";
+  const items = state.talkTopics || [];
+  const shelf = document.createElement("section");
+  shelf.className = "card today-shelf reading-shelf";
+  const head = document.createElement("div");
+  head.className = "today-shelf-head";
+  const intro = document.createElement("div");
   const kicker = document.createElement("p");
   kicker.className = "kicker";
   kicker.textContent = "对话";
@@ -1844,26 +2867,40 @@ function renderTalkTopics() {
   const help = document.createElement("p");
   help.className = "audio-tag";
   help.textContent = "和阅读分开。点进一题，用英文写出你的话。";
-  card.append(kicker, title, help);
-  const list = document.createElement("ul");
-  list.className = "list";
-  (state.talkTopics || []).forEach((item, index) => {
+  intro.append(kicker, title, help);
+  const count = document.createElement("p");
+  count.className = "today-count";
+  count.textContent = items.length ? `${items.length} 题` : "";
+  head.append(intro, count);
+  shelf.append(head);
+  if (!items.length) {
+    shelf.append(banner("empty", "还没有话题。"));
+    root.append(shelf);
+    return root;
+  }
+  appendShelfGroups(shelf, groupLessons(items), ({ item, index, meta }) => {
     const row = document.createElement("li");
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "today-lesson-btn is-unread";
+    const no = meta?.lesson_no || index + 1;
+    btn.setAttribute("aria-label", `${no}. ${item.title_zh}`);
+    const badge = document.createElement("span");
+    badge.className = "today-index-no " + lessonTone(no);
+    badge.setAttribute("aria-hidden", "true");
+    badge.textContent = String(no).padStart(2, "0");
+    const copy = document.createElement("span");
+    copy.className = "today-index-copy";
     const name = document.createElement("p");
     name.className = "english";
-    name.style.fontSize = "1.05rem";
-    name.textContent = `${index + 1}. ${item.title_zh}`;
-    btn.append(name);
+    name.textContent = item.title_zh;
+    copy.append(name);
+    btn.append(badge, copy);
     btn.addEventListener("click", () => go("talk", item.id));
     row.append(btn);
-    list.append(row);
+    return row;
   });
-  if (!(state.talkTopics || []).length) card.append(banner("empty", "还没有话题。"));
-  else card.append(list);
-  root.append(card);
+  root.append(shelf);
   return root;
 }
 
@@ -1918,6 +2955,7 @@ function renderTalk() {
   if (session?.degraded) {
     turn.append(banner("empty", session.coach_zh || "DeepSeek 暂时不可用，已改回关键词检查。"));
   }
+  if (session?.local_note) turn.append(banner("empty", session.local_note));
 
   const goalList = session?.goals || [];
   const allDone = goalList.length > 0 && goalList.every((goal) => goal.done);
@@ -2030,12 +3068,25 @@ function renderTalk() {
       setError(error.message);
     }
   });
+  const voiceNote = document.createElement("p");
+  voiceNote.className = "voice-note";
+  voiceNote.textContent = state.shell
+    ? "壳里不能实时语音。请在电脑上说，或用手机浏览器直接打开家里地址。打字可以，回家后再同步。"
+    : (session?.voice?.detail_zh || "实时语音还没接入。现在不会发送录音。");
+  const voiceHeard = document.createElement("p");
+  voiceHeard.className = "voice-live";
+  voiceHeard.setAttribute("aria-live", "polite");
+  const voiceReply = document.createElement("p");
+  voiceReply.className = "teach-example";
   const voice = document.createElement("button");
   voice.type = "button";
   voice.className = "ghost";
-  voice.disabled = true;
-  voice.textContent = session?.voice?.label_zh || "实时语音还没接入";
-  voice.setAttribute("aria-disabled", "true");
+  const voiceReady = Boolean(session?.voice?.available) && !state.shell;
+  voice.disabled = !voiceReady;
+  voice.textContent = state.shell ? "请在电脑上说" : (voiceReady ? "开始说" : (session?.voice?.label_zh || "实时语音还没就绪"));
+  if (!voiceReady) voice.setAttribute("aria-disabled", "true");
+  else voice.onclick = () => beginVoice(state.lesson.id, voice, area, voiceHeard, voiceReply);
+  turn.append(voiceNote, voiceHeard, voiceReply);
 
   const actions = document.createElement("div");
   actions.className = "talk-actions";
@@ -2160,24 +3211,35 @@ function renderProgress() {
     || [...(data.roadmap || [])].reverse().find((item) => item.status === "done")
     || (data.roadmap || [])[0];
 
+  const page = document.createElement("div");
+  page.className = "progress-page";
   const summary = document.createElement("section");
-  summary.className = "card";
+  summary.className = "card reading-cover progress-cover";
+  const layout = document.createElement("div");
+  layout.className = "today-cover";
+  const mark = document.createElement("p");
+  mark.className = "today-mark";
+  mark.textContent = String(doneCount).padStart(2, "0");
+  const body = document.createElement("div");
+  body.className = "today-cover-body";
   const kicker = document.createElement("p");
   kicker.className = "kicker";
   kicker.textContent = "进度";
   const title = document.createElement("h1");
   title.textContent = "半年路线";
+  const stats = document.createElement("p");
+  stats.className = "audio-tag";
+  stats.textContent = `复习卡 ${data.card_count || 0} · 今天到期 ${data.due_count || 0}`;
+  body.append(kicker, title, stats);
+  layout.append(mark, body);
   const rings = document.createElement("div");
   rings.className = "chart-rings";
   rings.append(
     ringChart(doneCount, lessonTotal, "已完成课程"),
     ringChart(monthDone, monthTotal, "已完成月份")
   );
-  const stats = document.createElement("p");
-  stats.className = "chart-stats";
-  stats.textContent = `复习卡 ${data.card_count || 0} · 今天到期 ${data.due_count || 0}`;
-  summary.append(kicker, title, rings, stats);
-  root.append(summary);
+  summary.append(layout, rings);
+  page.append(summary);
 
   const map = document.createElement("section");
   map.className = "card";
@@ -2203,7 +3265,7 @@ function renderProgress() {
     ? `当前第 ${currentMonth.month} 月 · ${currentMonth.title_zh} · ${currentMonth.label}`
     : "路线还没有排出来。";
   map.append(mapTitle, track, mapNote);
-  root.append(map);
+  page.append(map);
 
   const month = document.createElement("section");
   month.className = "card";
@@ -2223,7 +3285,7 @@ function renderProgress() {
   });
   if (!lessonItems.length) month.append(banner("empty", "还没有排课。"));
   else month.append(barChart(lessonItems, "", 100));
-  root.append(month);
+  page.append(month);
 
   const boxes = document.createElement("section");
   boxes.className = "card";
@@ -2239,7 +3301,7 @@ function renderProgress() {
     note.textContent = "词汇评分后，卡片会进格子。";
     boxes.append(note);
   }
-  root.append(boxes);
+  page.append(boxes);
 
   const results = document.createElement("section");
   results.className = "card";
@@ -2253,7 +3315,7 @@ function renderProgress() {
     note.textContent = "还没有评分。翻卡选忘了、模糊或记得之后会出现。";
     results.append(note);
   }
-  root.append(results);
+  page.append(results);
 
   const log = document.createElement("section");
   log.className = "card";
@@ -2272,25 +3334,32 @@ function renderProgress() {
     });
     log.append(list);
   }
-  root.append(log);
+  page.append(log);
+  root.append(page);
   return root;
 }
 
 function render() {
+  stopVoice();
   closeGloss();
   const route = pageId();
   state.page = route.page;
-  state.library = route.page === "vocab" ? state.library : false;
   const active = document.activeElement;
   const keepSearch = active && active.classList.contains("search");
   const cursor = keepSearch ? active.selectionStart : null;
   paintNav();
-  view.classList.toggle("is-vocab", state.page === "vocab" && !state.library);
+  view.classList.toggle("is-vocab", state.page === "vocab");
+  view.classList.toggle("is-today", state.page === "today");
+  view.classList.toggle("is-reading", state.page === "reading");
+  view.classList.toggle("is-article", state.page === "reading" && Boolean(state.reading?.passage));
+  view.classList.toggle("is-talk", state.page === "talk" && !pageId().itemId);
+  view.classList.toggle("is-progress", state.page === "progress");
   view.replaceChildren();
   if (state.loading) {
     view.append(banner("loading", "正在打开…"));
     return;
   }
+  if (state.conflict) view.append(renderConflict());
   if (state.error) view.append(banner("error", state.error, loadCore));
   if (!state.today && state.page !== "progress" && state.page !== "reading" && state.page !== "vocab" && state.page !== "talk") {
     if (!state.error) view.append(banner("empty", "还没有内容。"));
@@ -2318,6 +3387,7 @@ function render() {
       if (cursor != null) search.setSelectionRange(cursor, cursor);
     }
   }
+  scheduleReviewPopup();
 }
 
 zhToggle.addEventListener("click", async () => {
@@ -2337,17 +3407,42 @@ window.addEventListener("hashchange", () => {
   const route = pageId();
   state.page = route.page;
   state.flipped = false;
-  if (route.library) state.library = true;
   loadCore();
 });
 
-if ("serviceWorker" in navigator) {
+const resetReviewIdle = () => {
+  if (!reviewAutoShown) scheduleReviewPopup();
+};
+window.addEventListener("pointerdown", resetReviewIdle, { passive: true });
+window.addEventListener("keydown", resetReviewIdle);
+window.addEventListener("scroll", resetReviewIdle, { passive: true });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") scheduleReviewPopup();
+  else clearReviewIdleTimer();
+});
+
+if (!Offline.inShell() && "serviceWorker" in navigator) {
   navigator.serviceWorker.register("/static/sw.js").catch(() => {});
 }
+
+document.querySelector("#sync-button")?.addEventListener("click", () => {
+  onSyncClick().catch((error) => setError(error.message));
+});
+document.querySelector("#home-base")?.addEventListener("click", openHomeBase);
+document.querySelector("#home-base-form")?.addEventListener("submit", (event) => {
+  saveHomeBase(event).catch((error) => setError(error.message));
+});
+document.querySelector("#home-base-cancel")?.addEventListener("click", () => {
+  document.querySelector("#home-base-dialog")?.close();
+});
 
 {
   const route = pageId();
   state.page = route.page;
-  state.library = route.library;
-  loadCore();
+  state.shell = Offline.inShell();
+  Offline.metaGet("serverBase").then((saved) => {
+    if (state.shell && typeof saved === "string") state.serverBase = saved;
+  }).catch(() => {}).finally(() => {
+    loadCore().finally(() => { considerSync().catch(() => {}); });
+  });
 }

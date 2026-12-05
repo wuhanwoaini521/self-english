@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import ai, seed
+from . import ai, catalog, seed
 from .dialogue import MODE, MODE_ZH, hint_for, your_lines
 from .srs import (
     KNOWN,
@@ -29,7 +29,7 @@ from .srs import (
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LEARNING_DB = ROOT / "data" / "learning.db"
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 STEPS = seed.STEPS
 VOCAB_PHASES = seed.VOCAB_PHASES
 
@@ -164,6 +164,25 @@ def _init_schema(connection: sqlite3.Connection) -> None:
             hints_shown INTEGER NOT NULL DEFAULT 0,
             completed_goals_json TEXT NOT NULL DEFAULT '[]',
             updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS progress_ops (
+            operation_id TEXT PRIMARY KEY,
+            lesson_id TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS dialogue_ops (
+            operation_id TEXT PRIMARY KEY,
+            lesson_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            applied_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS dialogue_cache (
+            operation_id TEXT PRIMARY KEY,
+            lesson_id TEXT NOT NULL,
+            order_text TEXT NOT NULL,
+            turn_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
         );
         """
     )
@@ -624,6 +643,173 @@ def headword_id(headword: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", (headword or "").strip().lower()).strip("-")
 
 
+def _surface_keys(token: str) -> list[str]:
+    word = (token or "").strip().lower().replace("’", "'")
+    word = word.strip(".,;:!?\"()[]")
+    keys: list[str] = []
+
+    def add(value: str) -> None:
+        key = headword_id(value)
+        if key and key not in keys:
+            keys.append(key)
+
+    add(word)
+    if word.endswith("'s") and len(word) > 3:
+        add(word[:-2])
+    return keys
+
+
+def _display_word(surface: str) -> str:
+    word = (surface or "").strip().strip(".,;:!?\"“”()[]")
+    return word or (surface or "").strip()
+
+
+def _remember_gloss(index: dict, mark: dict) -> None:
+    headword = (mark.get("headword") or mark.get("text") or "").strip()
+    if not headword:
+        return
+    gloss = {
+        "headword": headword,
+        "kind": mark.get("kind") or "vocab",
+        "phonetic": mark.get("phonetic") or "",
+        "pos": mark.get("pos") or "",
+        "sense_zh": mark.get("sense_zh") or "",
+    }
+    for key in (headword_id(headword), headword_id(mark.get("text") or "")):
+        if key and key not in index:
+            index[key] = gloss
+
+
+_LESSON_GLOSS: dict | None = None
+
+
+def _lesson_gloss_index() -> dict:
+    global _LESSON_GLOSS
+    if _LESSON_GLOSS is not None:
+        return _LESSON_GLOSS
+    index: dict = {}
+    for lesson in seed.LESSONS:
+        passage = lesson.get("passage") or {}
+        for para in passage.get("paragraphs") or []:
+            for mark in para.get("marks") or []:
+                _remember_gloss(index, mark)
+        for line in lesson.get("dialogue") or []:
+            for mark in line.get("marks") or []:
+                _remember_gloss(index, mark)
+    _LESSON_GLOSS = index
+    return index
+
+
+def _catalog_gloss(key: str) -> dict | None:
+    if not key or not catalog.ready():
+        return None
+    try:
+        with catalog.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT headword, pos, phonetic, translation
+                FROM words
+                WHERE lower(headword) = ?
+                LIMIT 1
+                """,
+                (key,),
+            ).fetchone()
+    except HTTPException:
+        return None
+    if row is None:
+        return None
+    phonetic = row["phonetic"] or ""
+    if phonetic and not phonetic.startswith("/"):
+        phonetic = f"/{phonetic}/"
+    return {
+        "headword": row["headword"],
+        "kind": "vocab",
+        "phonetic": phonetic,
+        "pos": row["pos"] or "",
+        "sense_zh": row["translation"] or "",
+    }
+
+
+def _resolve_gloss(surface: str) -> dict:
+    for key in _surface_keys(surface):
+        gloss = _lesson_gloss_index().get(key)
+        if gloss:
+            return {**gloss, "found": True}
+    for key in _surface_keys(surface):
+        gloss = _catalog_gloss(key)
+        if gloss:
+            return {**gloss, "found": True}
+    return {
+        "headword": _display_word(surface),
+        "kind": "vocab",
+        "phonetic": "",
+        "pos": "",
+        "sense_zh": "",
+        "found": False,
+    }
+
+
+def _status_of(state_row, now: str | None = None) -> str:
+    now = now or iso()
+    if state_row is None:
+        return "unknown"
+    if state_row["result"] == KNOWN and _mark_is_visible(state_row, now):
+        return "due"
+    if state_row["result"] == KNOWN:
+        return KNOWN
+    return "unknown"
+
+
+def gloss_word(surface: str) -> dict:
+    gloss = _resolve_gloss(surface)
+    hw_id = headword_id(gloss["headword"])
+    if not hw_id:
+        raise HTTPException(status_code=400, detail="缺少词条。")
+    with connect() as connection:
+        state = connection.execute(
+            "SELECT * FROM headword_state WHERE headword_id = ?",
+            (hw_id,),
+        ).fetchone()
+    sense = gloss["sense_zh"]
+    if not gloss["found"] and not sense:
+        sense = "词库里没有这条释义。"
+    return {
+        "headword": gloss["headword"],
+        "headword_id": hw_id,
+        "kind": gloss["kind"],
+        "phonetic": gloss["phonetic"],
+        "pos": gloss["pos"],
+        "sense_zh": sense,
+        "status": _status_of(state),
+    }
+
+
+def _ensure_expression(connection: sqlite3.Connection, gloss: dict) -> sqlite3.Row:
+    hw_id = headword_id(gloss["headword"])
+    expr_id = f"hw.{hw_id}"
+    connection.execute(
+        """
+        INSERT INTO expressions (
+            id, lesson_id, english, chinese, kind, phonetic, note_zh,
+            example_en, example_zh, mark, teach_json, audio_url, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, '', '', '', '', '{}', NULL, 10000)
+        ON CONFLICT(id) DO NOTHING
+        """,
+        (
+            expr_id,
+            seed.FIRST_LESSON_ID,
+            gloss["headword"],
+            gloss.get("sense_zh") or "",
+            gloss.get("kind") or "vocab",
+            gloss.get("phonetic") or "",
+        ),
+    )
+    row = connection.execute("SELECT * FROM expressions WHERE id = ?", (expr_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="没有这个词条。")
+    return row
+
+
 def _mark_is_visible(state_row, now: str) -> bool:
     if state_row is None:
         return True
@@ -764,21 +950,55 @@ def talk_topics() -> dict:
     }
 
 
-def mark_headword(headword: str, result: str) -> dict:
+def _operation_id(operation_id, label: str):
+    if operation_id is None:
+        return None
+    if not isinstance(operation_id, str) or not 1 <= len(operation_id) <= 120:
+        raise HTTPException(400, f"{label}不对。")
+    return operation_id
+
+
+def _headword_out(saved, expression_id: str) -> dict:
+    return {
+        "headword_id": saved["headword_id"],
+        "result": saved["result"],
+        "box": saved["box"],
+        "interval_days": saved["interval_days"],
+        "due_at": saved["due_at"],
+        "expression_id": expression_id,
+    }
+
+
+def mark_headword(headword: str, result: str, operation_id=None) -> dict:
     mapping = {"会": KNOWN, "不会": UNKNOWN, "known": KNOWN, "unknown": UNKNOWN}
     if isinstance(result, str) and result in mapping:
         result = mapping[result]
     if result not in MARK_RESULTS:
         raise HTTPException(status_code=400, detail="只能选会或不会。")
-    hw_id = headword_id(headword)
+    operation_id = _operation_id(operation_id, "标词编号")
+    gloss = _resolve_gloss(headword)
+    canonical = gloss["headword"] or headword
+    hw_id = headword_id(canonical)
     if not hw_id:
         raise HTTPException(status_code=400, detail="缺少词条。")
     now = iso()
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        expr = _expression_for_headword(connection, headword)
+        expr = _expression_for_headword(connection, canonical)
         if expr is None:
-            raise HTTPException(status_code=404, detail="没有这个词条。")
+            expr = _ensure_expression(connection, gloss)
+        if operation_id:
+            prior_op = connection.execute(
+                "SELECT expression_id, result FROM review_log WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            if prior_op is not None:
+                if prior_op["expression_id"] != expr["id"] or prior_op["result"] != result:
+                    raise HTTPException(409, "标词编号已被使用。")
+                saved = connection.execute(
+                    "SELECT * FROM headword_state WHERE headword_id = ?", (hw_id,)
+                ).fetchone()
+                return _headword_out(saved, expr["id"])
         prior = connection.execute(
             "SELECT * FROM headword_state WHERE headword_id = ?", (hw_id,)
         ).fetchone()
@@ -815,30 +1035,20 @@ def mark_headword(headword: str, result: str) -> dict:
         connection.execute(
             """
             INSERT INTO review_log (expression_id, result, due_at, created_at, operation_id)
-            VALUES (?, ?, ?, ?, NULL)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (expr["id"], result, due_at, now),
+            (expr["id"], result, due_at, now, operation_id),
         )
         saved = connection.execute(
             "SELECT * FROM headword_state WHERE headword_id = ?", (hw_id,)
         ).fetchone()
-        return {
-            "headword_id": saved["headword_id"],
-            "result": saved["result"],
-            "box": saved["box"],
-            "interval_days": saved["interval_days"],
-            "due_at": saved["due_at"],
-            "expression_id": expr["id"],
-        }
+        return _headword_out(saved, expr["id"])
 
 
 def today() -> dict:
     with connect() as connection:
         lesson, progress, all_done = _current_lesson(connection)
-        due = connection.execute(
-            "SELECT COUNT(*) FROM review_cards WHERE due_at <= ?",
-            (iso(),),
-        ).fetchone()[0]
+        due = _due_review_count(connection)
         step = progress["step"]
         index = seed.lesson_index(lesson["id"])
         if all_done:
@@ -895,8 +1105,34 @@ def save_progress(lesson_id: str, payload: dict) -> dict:
         return _save_progress(connection, lesson_id, payload)
 
 
+def _answer_conflicts(server: dict, client: dict) -> list[dict]:
+    conflicts = []
+    for key, value in client.items():
+        if key in server and server[key] != value:
+            conflicts.append({"id": str(key), "server": server[key], "client": value})
+    return conflicts
+
+
+def _union_answers(server: dict, client: dict, prefer_client: bool) -> dict:
+    merged = dict(server)
+    for key, value in client.items():
+        if key not in server or server[key] == value or prefer_client:
+            merged[key] = value
+    return merged
+
+
 def _save_progress(connection, lesson_id: str, payload: dict) -> dict:
     _lesson_row(connection, lesson_id)
+    operation_id = _operation_id(payload.get("operation_id"), "进度编号")
+    if operation_id:
+        prior_op = connection.execute(
+            "SELECT lesson_id FROM progress_ops WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+        if prior_op is not None:
+            if prior_op["lesson_id"] != lesson_id:
+                raise HTTPException(409, "进度编号已被使用。")
+            return _progress_out(_progress_row(connection, lesson_id), lesson_id)
     current = _progress_out(_progress_row(connection, lesson_id), lesson_id)
     expected = payload.get("expected_revision")
     if "expected_revision" in payload:
@@ -920,12 +1156,26 @@ def _save_progress(connection, lesson_id: str, payload: dict) -> dict:
     vocab_index, listen_index = values["vocab_index"], values["listen_index"]
     if any(type(idx) is not int or not 0 <= idx <= 2147483647 for idx in (vocab_index, listen_index)):
         raise HTTPException(400, "学习位置不对。")
-    hide_zh = int(bool(values["hide_zh"]))
     question_results, task_results = values["question_results"], values["task_results"]
     if not isinstance(question_results, dict) or not isinstance(task_results, dict):
         raise HTTPException(400, "答题结果格式不对。")
-    if conflict:
+    accept_client = payload.get("accept_client") is True
+    if conflict and operation_id:
+        question_conflicts = _answer_conflicts(current["question_results"], question_results)
+        task_conflicts = _answer_conflicts(current["task_results"], task_results)
+        if (question_conflicts or task_conflicts) and not accept_client:
+            raise HTTPException(409, {
+                "message": "另一端已经更新了进度。",
+                "progress": current,
+                "conflicts": {"questions": question_conflicts, "tasks": task_conflicts},
+            })
+        vocab_index = max(int(current["vocab_index"]), int(vocab_index))
+        listen_index = max(int(current["listen_index"]), int(listen_index))
+        question_results = _union_answers(current["question_results"], question_results, accept_client)
+        task_results = _union_answers(current["task_results"], task_results, accept_client)
+    elif conflict:
         raise HTTPException(409, {"message": "另一端已经更新了进度。", "progress": current})
+    hide_zh = int(bool(values["hide_zh"]))
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
     cursor = connection.execute(
         """
@@ -961,6 +1211,11 @@ def _save_progress(connection, lesson_id: str, payload: dict) -> dict:
     saved = _progress_out(_progress_row(connection, lesson_id), lesson_id)
     if cursor.rowcount == 0:
         raise HTTPException(409, {"message": "另一端已经更新了进度。", "progress": saved})
+    if operation_id:
+        connection.execute(
+            "INSERT INTO progress_ops (operation_id, lesson_id, applied_at) VALUES (?, ?, ?)",
+            (operation_id, lesson_id, now),
+        )
     return saved
 
 
@@ -1069,13 +1324,40 @@ def grade_review(expression_id: str, result: str, operation_id=None, progress_pa
         return {**dict(saved), **({"progress": saved_progress} if saved_progress else {})}
 
 
+def _due_review_count(connection: sqlite3.Connection) -> int:
+    row = connection.execute(
+        """
+        SELECT COUNT(*) FROM review_cards
+        WHERE due_at <= ? AND (last_result IS NULL OR last_result NOT IN (?, ?))
+        """,
+        (iso(), *MARK_RESULTS),
+    ).fetchone()
+    return int(row[0])
+
+
 def due_cards() -> list[dict]:
     with connect() as connection:
         rows = connection.execute(
-            "SELECT * FROM review_cards WHERE due_at <= ? ORDER BY due_at, expression_id",
-            (iso(),),
+            """
+            SELECT
+                cards.*,
+                expressions.lesson_id,
+                expressions.phonetic,
+                expressions.note_zh,
+                expressions.example_en,
+                expressions.example_zh,
+                expressions.kind,
+                lessons.title_zh AS lesson_title_zh
+            FROM review_cards AS cards
+            LEFT JOIN expressions ON expressions.id = cards.expression_id
+            LEFT JOIN lessons ON lessons.id = expressions.lesson_id
+            WHERE cards.due_at <= ?
+              AND (cards.last_result IS NULL OR cards.last_result NOT IN (?, ?))
+            ORDER BY cards.due_at, cards.expression_id
+            """,
+            (iso(), *MARK_RESULTS),
         ).fetchall()
-        return [dict(row) for row in rows if row["last_result"] not in MARK_RESULTS]
+        return [dict(row) for row in rows]
 
 
 def review_log(limit: int = 20) -> list[dict]:
@@ -1143,23 +1425,119 @@ def dialogue_state(lesson_id: str) -> dict:
         }
 
 
-def show_dialogue_hint(lesson_id: str) -> dict:
+def _stored_dialogue_op(connection, operation_id: str, lesson_id: str, kind: str, detail: str | None) -> bool:
+    prior = connection.execute(
+        "SELECT lesson_id, kind, detail FROM dialogue_ops WHERE operation_id = ?",
+        (operation_id,),
+    ).fetchone()
+    if prior is None:
+        return False
+    if prior["lesson_id"] != lesson_id or prior["kind"] != kind or (detail is not None and prior["detail"] != detail):
+        raise HTTPException(409, "对话编号已被使用。")
+    return True
+
+
+def _insert_dialogue_op(connection, operation_id: str, lesson_id: str, kind: str, detail: str) -> None:
+    connection.execute(
+        """
+        INSERT INTO dialogue_ops (operation_id, lesson_id, kind, detail, applied_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (operation_id, lesson_id, kind, detail, iso()),
+    )
+
+
+def _turn_payload(turn) -> dict:
+    return {
+        "completed_ids": list(turn.completed_ids),
+        "mode": turn.mode,
+        "mode_zh": turn.mode_zh,
+        "reply_en": turn.reply_en,
+        "coach_zh": turn.coach_zh,
+        "degraded": turn.degraded,
+        "provider": turn.provider,
+    }
+
+
+def _turn_from_payload(data: dict):
+    return ai.TalkReview(
+        completed_ids=list(data.get("completed_ids") or []),
+        mode=data.get("mode") or MODE,
+        mode_zh=data.get("mode_zh") or MODE_ZH,
+        reply_en=data.get("reply_en") or "",
+        coach_zh=data.get("coach_zh") or "",
+        degraded=bool(data.get("degraded")),
+        provider=data.get("provider") or "script",
+    )
+
+
+def _cached_turn(lesson_id: str, text: str, operation_id: str):
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT lesson_id, order_text, turn_json FROM dialogue_cache WHERE operation_id = ?",
+            (operation_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    if row["lesson_id"] != lesson_id or row["order_text"] != text:
+        raise HTTPException(409, "对话编号已被使用。")
+    try:
+        data = json.loads(row["turn_json"])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    return _turn_from_payload(data)
+
+
+def _remember_turn(lesson_id: str, text: str, operation_id: str, turn) -> None:
+    with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            """
+            INSERT INTO dialogue_cache (operation_id, lesson_id, order_text, turn_json, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(operation_id) DO NOTHING
+            """,
+            (operation_id, lesson_id, text, json.dumps(_turn_payload(turn), ensure_ascii=False), iso()),
+        )
+        connection.commit()
+
+
+def _dialogue_response(lesson_id: str, saved=None) -> dict:
+    response = dialogue_state(lesson_id)
+    if saved is not None:
+        response["progress"] = saved
+        return response
+    with connect() as connection:
+        response["progress"] = _progress_out(_progress_row(connection, lesson_id), lesson_id)
+    return response
+
+
+def show_dialogue_hint(lesson_id: str, operation_id=None) -> dict:
+    operation_id = _operation_id(operation_id, "提示编号")
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         _lesson_row(connection, lesson_id)
-        lines = _lines(connection, lesson_id)
-        session = connection.execute(
-            "SELECT * FROM dialogue_sessions WHERE lesson_id = ?",
-            (lesson_id,),
-        ).fetchone()
-        ceiling = max(len(your_lines(lines)), 1)
-        shown = 1 if session is None else min(ceiling, session["hints_shown"] + 1)
-        _upsert_dialogue(connection, lesson_id, session, hints_shown=shown)
-        connection.commit()
+        if operation_id and _stored_dialogue_op(connection, operation_id, lesson_id, "hint", None):
+            connection.commit()
+        else:
+            lines = _lines(connection, lesson_id)
+            session = connection.execute(
+                "SELECT * FROM dialogue_sessions WHERE lesson_id = ?",
+                (lesson_id,),
+            ).fetchone()
+            ceiling = max(len(your_lines(lines)), 1)
+            shown = 1 if session is None else min(ceiling, session["hints_shown"] + 1)
+            _upsert_dialogue(connection, lesson_id, session, hints_shown=shown)
+            if operation_id:
+                _insert_dialogue_op(connection, operation_id, lesson_id, "hint", str(shown))
+            connection.commit()
     return dialogue_state(lesson_id)
 
 
-def submit_order(lesson_id: str, text: str, expected_revision=None) -> dict:
+def submit_order(lesson_id: str, text: str, expected_revision=None, operation_id=None, accept_client: bool = False) -> dict:
+    operation_id = _operation_id(operation_id, "对话编号")
     if not isinstance(text, str):
         raise HTTPException(400, "请输入英文文本。")
     text = (text or "").strip()
@@ -1167,38 +1545,57 @@ def submit_order(lesson_id: str, text: str, expected_revision=None) -> dict:
         raise HTTPException(status_code=400, detail=lesson_meta(lesson_id)["task"]["empty_error"])
     if len(text) > 500:
         raise HTTPException(status_code=400, detail="这句话太长了。")
+    if operation_id:
+        with connect() as connection:
+            if _stored_dialogue_op(connection, operation_id, lesson_id, "order", text):
+                return _dialogue_response(lesson_id)
+    turn = _cached_turn(lesson_id, text, operation_id) if operation_id else None
+    if turn is None:
+        with connect() as connection:
+            _lesson_row(connection, lesson_id)
+            goals = _goals(connection, lesson_id)
+        turn = ai.review_talk(lesson_meta(lesson_id), goals, text)
+        if operation_id:
+            _remember_turn(lesson_id, text, operation_id, turn)
+    saved = None
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         _lesson_row(connection, lesson_id)
-        goals = _goals(connection, lesson_id)
-        turn = ai.review_talk(lesson_meta(lesson_id), goals, text)
-        done = turn.completed_ids
-        session = connection.execute(
-            "SELECT * FROM dialogue_sessions WHERE lesson_id = ?",
-            (lesson_id,),
-        ).fetchone()
-        saved = None
-        if expected_revision is not None:
-            saved = _save_progress(connection, lesson_id, {
-                "expected_revision": expected_revision, "step": "talk",
-                "task_results": {goal["id"]: goal["id"] in done for goal in goals},
-            })
-        _upsert_dialogue(
-            connection,
-            lesson_id,
-            session,
-            order_text=text,
-            completed=done,
-            mode=turn.mode,
-            coach={
-                "reply_en": turn.reply_en,
-                "coach_zh": turn.coach_zh,
-                "degraded": turn.degraded,
-                "provider": turn.provider,
-                "mode_zh": turn.mode_zh,
-            },
-        )
-        connection.commit()
+        if operation_id and _stored_dialogue_op(connection, operation_id, lesson_id, "order", text):
+            connection.commit()
+        else:
+            goals = _goals(connection, lesson_id)
+            done = turn.completed_ids
+            session = connection.execute(
+                "SELECT * FROM dialogue_sessions WHERE lesson_id = ?",
+                (lesson_id,),
+            ).fetchone()
+            if expected_revision is not None:
+                saved = _save_progress(connection, lesson_id, {
+                    "expected_revision": expected_revision,
+                    "step": "talk",
+                    "task_results": {goal["id"]: goal["id"] in done for goal in goals},
+                    "operation_id": f"{operation_id}:progress" if operation_id else None,
+                    "accept_client": bool(accept_client),
+                })
+            _upsert_dialogue(
+                connection,
+                lesson_id,
+                session,
+                order_text=text,
+                completed=done,
+                mode=turn.mode,
+                coach={
+                    "reply_en": turn.reply_en,
+                    "coach_zh": turn.coach_zh,
+                    "degraded": turn.degraded,
+                    "provider": turn.provider,
+                    "mode_zh": turn.mode_zh,
+                },
+            )
+            if operation_id:
+                _insert_dialogue_op(connection, operation_id, lesson_id, "order", text)
+            connection.commit()
     response = dialogue_state(lesson_id)
     if saved is not None:
         response["progress"] = saved
@@ -1281,10 +1678,7 @@ def _month_done(connection: sqlite3.Connection, month: int) -> bool:
 
 def progress_overview() -> dict:
     with connect() as connection:
-        due = connection.execute(
-            "SELECT COUNT(*) FROM review_cards WHERE due_at <= ?",
-            (iso(),),
-        ).fetchone()[0]
+        due = _due_review_count(connection)
         cards = connection.execute("SELECT COUNT(*) FROM review_cards").fetchone()[0]
         box_map = {
             int(row["box"]): row["n"]

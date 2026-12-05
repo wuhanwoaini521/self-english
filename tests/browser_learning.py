@@ -18,33 +18,27 @@ from app.main import app
 from scripts.build_catalog import write_catalog
 
 
-def expect_pixel_book(page):
+def expect_study_deck(page):
     expect(page.locator(".study-deck")).to_be_visible()
-    assert "linear-gradient" in page.evaluate("getComputedStyle(document.body).backgroundImage")
-    colors = page.evaluate(r"""() => {
-      const values = [
-        getComputedStyle(document.body).backgroundImage,
-        getComputedStyle(document.querySelector('.study-deck > .card')).backgroundColor,
-        getComputedStyle(document.querySelector('.deck-arrow.next')).color,
-        getComputedStyle(document.querySelector('.tabbar')).backgroundColor,
-      ];
-      return values.flatMap(value => [...value.matchAll(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/g)]
-        .map(match => match.slice(1, 4).map(Number)));
-    }""")
-    assert colors
-    assert all(red == green == blue for red, green, blue in colors), colors
-    pixel_layers = page.evaluate("""() => ['::before', '::after'].map(pseudo =>
-      getComputedStyle(document.body, pseudo).backgroundImage)""")
-    assert any(value != "none" for value in pixel_layers)
+    assert "gradient" in page.evaluate("getComputedStyle(document.body).backgroundImage")
     layers = page.evaluate("""() => ['::before', '::after'].map(pseudo => {
       const style = getComputedStyle(document.querySelector('.study-deck'), pseudo);
-      return {transform: style.transform, animation: style.animationName, transition: style.transitionDuration};
+      return {
+        background: style.backgroundImage,
+        color: style.backgroundColor,
+        transform: style.transform,
+        animation: style.animationName,
+        transition: style.transitionDuration,
+      };
     })""")
+    assert all(layer["background"] != "none" or layer["color"] != "rgba(0, 0, 0, 0)" for layer in layers)
     assert all(layer["transform"] != "none" for layer in layers)
     top = page.locator(".study-deck > .card").evaluate("""el => ({
+      radius: parseFloat(getComputedStyle(el).borderRadius),
       shadow: getComputedStyle(el).boxShadow,
       filter: getComputedStyle(el).filter,
     })""")
+    assert top["radius"] >= 16
     assert top["shadow"] != "none"
     assert top["filter"] == "none"
     arrows = page.locator(".study-deck .deck-arrow")
@@ -67,13 +61,13 @@ def exercise(browser, url):
         page.goto(url + "/#/vocab")
         expect(page.locator(".vocab-word")).to_be_visible()
         expect(page.locator(".step-nav")).to_have_count(0)
-        expect_pixel_book(page)
+        expect_study_deck(page)
 
     pc.goto(url + "/#/reading")
     phone.goto(url + "/#/reading")
     expect(pc.get_by_role("heading", name="长篇精读")).to_be_visible()
-    expect(pc.locator(".today-lesson-btn")).to_have_count(6)
-    expect(phone.locator(".today-lesson-btn")).to_have_count(6)
+    expect(pc.locator(".today-lesson-btn")).to_have_count(12)
+    expect(phone.locator(".today-lesson-btn")).to_have_count(12)
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
     pc.locator(".today-lesson-btn").first.click()
@@ -182,24 +176,6 @@ def exercise(browser, url):
     pc.locator(".study-deck .deck-arrow.prev").click()
     pc.emulate_media(reduced_motion="no-preference")
 
-    pc.goto(url + "/#/vocab/library")
-    search = pc.get_by_placeholder("搜英文或中文")
-    expect(search).to_be_visible()
-    pending = []
-    pc.route("**/api/feed?**q=slow**", lambda route: pending.append(route))
-    with pc.expect_request("**/api/feed?**q=slow**"):
-        search.fill("slow")
-    search.fill("travel")
-    expect(pc.locator(".list li")).to_have_count(7)
-    pending[0].fulfill(json={"items": [], "total": 0})
-    pc.get_by_role("button", name="再看 7 条").click()
-    expect(pc.locator(".list li")).to_have_count(14)
-    assert len(set(pc.locator(".list .english").all_text_contents())) == 14
-    search.fill("")
-    for label, sample in [("商务", "work"), ("阅读", "read")]:
-        pc.locator("#view").get_by_role("button", name=label, exact=True).click()
-        expect(pc.locator(".list .english").first).to_have_text(sample)
-
     for name in ("talk", "progress", "today"):
         phone.goto(url + "/#/" + name)
         expect(phone.locator("#view .card").first).to_be_visible()
@@ -216,6 +192,12 @@ def exercise(browser, url):
     pc.goto(url + "/#/today")
     expect(pc.locator(".today-task")).to_contain_text("这门选修该不该退")
     expect(pc.locator(".today-task .primary")).to_contain_text("阅读")
+    expect(pc.locator(".today-progress")).to_be_visible()
+    expect(pc.locator(".today-energy")).to_be_visible()
+    expect(pc.locator(".energy-ring")).to_be_visible()
+    expect(pc.locator(".today-meta .hero-icon")).to_have_count(2)
+    expect(pc.locator(".today-status .hero-icon")).to_have_count(1)
+    expect(pc.locator(".today-foot .primary .hero-icon")).to_have_count(1)
     for selector in (".today-task h1", ".today-task .audio-tag", ".today-task .primary"):
         ratio = pc.locator(selector).first.evaluate("""el => {
           function luminance(color) {
@@ -231,14 +213,107 @@ def exercise(browser, url):
         assert ratio >= 4.5, (selector, ratio)
 
     pc.goto(url + f"/#/reading/{first}")
-    expect(pc.locator(".quiz-card")).to_be_visible()
-    pc.locator(".choice").first.click()
-    expect(pc.locator(".choice.is-on")).to_be_visible()
-    pc.get_by_role("button", name="读完了", exact=True).click()
-    expect(pc.get_by_role("button", name="已经读完", exact=True)).to_be_visible()
+    expect(pc.locator(".quiz-card")).to_have_count(0)
+    expect(pc.locator(".choice")).to_have_count(0)
+    pc.get_by_role("button", name="Finish", exact=True).click()
+    expect(pc.get_by_role("button", name="Finished", exact=True)).to_be_visible()
     assert pc.request.get(url + "/api/today").json()["lesson_id"] != first
     desktop.close()
     mobile.close()
+
+
+def exercise_offline(browser, url):
+    import json
+    import urllib.request
+
+    def request(path, payload=None):
+        data = None if payload is None else json.dumps(payload).encode()
+        req = urllib.request.Request(url + path, data=data, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req) as response:
+            return json.load(response)
+
+    def check_sync_button(page):
+        button = page.locator("#sync-button")
+        expect(button).to_be_visible()
+        box = button.bounding_box()
+        assert box["width"] >= 44 and box["height"] >= 44
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        tab = page.locator(".tabbar")
+        if tab.count() and tab.first.is_visible():
+            assert box["y"] + box["height"] < tab.bounding_box()["y"]
+
+    context = browser.new_context(viewport={"width": 393, "height": 852}, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    page.goto(url + "/#/vocab")
+    expect(page.locator(".vocab-word").first).to_be_visible()
+    check_sync_button(page)
+    word = page.locator(".vocab-word").first.inner_text().strip()
+    known_before = sum(
+        1 for item in request("/api/review/log")["items"] if item.get("result") == "known"
+    )
+
+    def abort_writes(route):
+        if route.request.method == "GET":
+            route.continue_()
+        else:
+            route.abort("failed")
+
+    page.route("**/*", abort_writes)
+    page.get_by_role("button", name="会", exact=True).first.click()
+    expect(page.locator("#sync-button")).to_contain_text("待同步")
+    expect(page.locator("#sync-note")).to_contain_text("已记下，回家后写入")
+    page.unroute("**/*", abort_writes)
+    page.locator("#sync-button").click()
+    expect(page.locator("#sync-button")).to_have_text("已同步", timeout=20000)
+    log = request("/api/review/log")
+    assert sum(1 for item in log["items"] if item.get("result") == "known") == known_before + 1
+    page.locator("#sync-button").click()
+    expect(page.locator("#sync-button")).to_have_text("已同步")
+    assert sum(1 for item in request("/api/review/log")["items"] if item.get("result") == "known") == known_before + 1
+    assert word not in {item.get("headword_id") or item.get("english") for item in request("/api/vocab/queue")["items"]}
+
+    page.goto(url + "/#/reading/cet4-02-internship-email")
+    page.route("**/*", abort_writes)
+    page.get_by_role("button", name="Finish", exact=True).click()
+    expect(page.locator("#sync-button")).to_contain_text("待同步")
+    page.unroute("**/*", abort_writes)
+    page.locator("#sync-button").click()
+    expect(page.locator("#sync-button")).to_have_text("已同步", timeout=20000)
+    assert request("/api/lessons/cet4-02-internship-email/progress")["step"] == "done"
+
+    progress = request("/api/lessons/cet4-01-drop-course/progress")
+    request("/api/lessons/cet4-01-drop-course/progress", {
+        "expected_revision": progress["revision"],
+        "operation_id": "server-clash",
+        "question_results": {"q1": "server"},
+    })
+    page.evaluate("""async () => {
+      await Offline.enqueue({
+        method: "POST",
+        path: "/api/lessons/cet4-01-drop-course/progress",
+        kind: "progress",
+        body: {
+          step: "done",
+          expected_revision: 0,
+          operation_id: "phone-clash",
+          question_results: { q1: "phone" },
+        },
+      });
+    }""")
+    page.locator("#sync-button").click()
+    expect(page.locator(".conflict-card")).to_contain_text("电脑是")
+    expect(page.locator(".conflict-card")).to_contain_text("手机是")
+    page.get_by_role("button", name="采用电脑的").click()
+    expect(page.locator(".conflict-card")).to_have_count(0, timeout=20000)
+    kept = request("/api/lessons/cet4-01-drop-course/progress")
+    assert kept["question_results"]["q1"] == "server"
+    context.close()
+
+    wide = browser.new_context(viewport={"width": 1366, "height": 850})
+    desktop = wide.new_page()
+    desktop.goto(url + "/#/today")
+    check_sync_button(desktop)
+    wide.close()
 
 
 def main():
@@ -261,6 +336,7 @@ def main():
                 with sync_playwright() as pw:
                     browser = pw.chromium.launch(executable_path=os.getenv("STUDY_TEST_CHROME"))
                     exercise(browser, url)
+                    exercise_offline(browser, url)
                     browser.close()
             finally:
                 server.should_exit = True

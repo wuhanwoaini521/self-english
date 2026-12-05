@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -86,10 +86,15 @@ def reading(lesson_id: str) -> dict:
     return learning.reading_payload(lesson_id)
 
 
+@app.get("/api/headwords/{headword}")
+def headword_gloss(headword: str) -> dict:
+    return learning.gloss_word(headword)
+
+
 @app.post("/api/headwords/{headword}/mark")
 def post_headword_mark(headword: str, body: dict | None = Body(default=None)) -> dict:
-    result = (body or {}).get("result")
-    return learning.mark_headword(headword, result)
+    payload = body if isinstance(body, dict) else {}
+    return learning.mark_headword(headword, payload.get("result"), payload.get("operation_id"))
 
 
 @app.get("/api/vocab/queue")
@@ -153,13 +158,20 @@ def dialogue(lesson_id: str) -> dict:
 
 
 @app.post("/api/dialogue/{lesson_id}/hint")
-def dialogue_hint(lesson_id: str) -> dict:
-    return learning.show_dialogue_hint(lesson_id)
+def dialogue_hint(lesson_id: str, body: dict | None = Body(default=None)) -> dict:
+    operation_id = body.get("operation_id") if isinstance(body, dict) else None
+    return learning.show_dialogue_hint(lesson_id, operation_id)
 
 
 @app.post("/api/dialogue/{lesson_id}/order")
 def dialogue_order(lesson_id: str, body: dict) -> dict:
-    return learning.submit_order(lesson_id, body.get("text", ""), body.get("expected_revision"))
+    return learning.submit_order(
+        lesson_id,
+        body.get("text", ""),
+        body.get("expected_revision"),
+        body.get("operation_id"),
+        bool(body.get("accept_client")),
+    )
 
 
 @app.post("/api/lessons/{lesson_id}/expressions/{expression_id}/explain")
@@ -178,6 +190,25 @@ def ai_status() -> dict:
 @app.post("/api/voice/session")
 def voice_session() -> dict:
     raise HTTPException(status_code=503, detail=ai.start_message())
+
+
+@app.websocket("/api/voice/ws")
+async def voice_ws(socket: WebSocket, lesson_id: str = Query("")):
+    await socket.accept()
+    if not ai.voice_available():
+        await socket.send_json({"type": "error", "message": ai.start_message()})
+        await socket.close()
+        return
+    try:
+        lesson = learning.lesson_meta(lesson_id)
+    except HTTPException:
+        await socket.send_json({"type": "error", "message": "没有这一课。"})
+        await socket.close()
+        return
+    try:
+        await ai.proxy_voice(socket, lesson)
+    except WebSocketDisconnect:
+        return
 
 
 @app.get("/api/progress")

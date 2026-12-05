@@ -1,10 +1,10 @@
 {
-  "name": "英语",
-  "short_name": "英语",
+  "name": "English",
+  "short_name": "English",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#111111",
-  "theme_color": "#111111",
+  "background_color": "#F7F4FF",
+  "theme_color": "#F7F4FF",
   "lang": "zh-CN",
   "icons": [
     {
