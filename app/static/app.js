@@ -3476,6 +3476,37 @@ window.addEventListener("hashchange", () => {
   loadCore();
 });
 
+function consumeShellBack() {
+  const homeBase = document.querySelector("#home-base-dialog");
+  if (homeBase?.open) {
+    homeBase.close();
+    return true;
+  }
+  if (reviewDialog?.open) {
+    closeReviewPopup();
+    return true;
+  }
+  if (gloss) {
+    closeGloss();
+    return true;
+  }
+  const step = Offline.shellBackStep(location.hash);
+  if (step.action === "hash") {
+    location.hash = step.hash;
+    return true;
+  }
+  return false;
+}
+
+function bindShellBackButton() {
+  if (!Offline.inShell()) return;
+  const App = globalThis.Capacitor && globalThis.Capacitor.Plugins && globalThis.Capacitor.Plugins.App;
+  if (!App || typeof App.addListener !== "function") return;
+  App.addListener("backButton", () => {
+    if (!consumeShellBack() && typeof App.exitApp === "function") App.exitApp();
+  }).catch(() => {});
+}
+
 const resetReviewIdle = () => {
   if (!reviewAutoShown) scheduleReviewPopup();
 };
@@ -3506,6 +3537,7 @@ document.querySelector("#home-base-cancel")?.addEventListener("click", () => {
   const route = pageId();
   state.page = route.page;
   state.shell = Offline.inShell();
+  bindShellBackButton();
   Offline.metaGet("serverBase").then((saved) => {
     if (state.shell && typeof saved === "string") state.serverBase = saved;
   }).catch(() => {}).finally(() => {

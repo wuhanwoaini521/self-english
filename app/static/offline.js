@@ -395,6 +395,13 @@
     return Boolean(globalThis.Capacitor && typeof globalThis.Capacitor.isNativePlatform === "function" && globalThis.Capacitor.isNativePlatform());
   }
 
+  function shellBackStep(hash) {
+    const raw = String(hash || "#/today").replace(/^#\/?/, "");
+    const [page, extra] = raw.split("/");
+    if (extra) return { action: "hash", hash: `#/${page}` };
+    return { action: "exit" };
+  }
+
   return {
     newOperationId,
     queueKind,
@@ -419,5 +426,6 @@
     metaGet,
     metaSet,
     inShell,
+    shellBackStep,
   };
 });

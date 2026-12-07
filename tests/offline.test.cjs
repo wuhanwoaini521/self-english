@@ -55,6 +55,13 @@ test("same intent accepts a duplicate progress write and keeps a real clash", ()
   }).join(""), "题目 q1：电脑是「server」，手机是「phone」。");
 });
 
+test("shell back leaves nested hash routes before exiting", () => {
+  assert.deepEqual(Offline.shellBackStep("#/reading/cet4-01-drop-course"), { action: "hash", hash: "#/reading" });
+  assert.deepEqual(Offline.shellBackStep("#/talk/dialogue-ui-feedback-scene"), { action: "hash", hash: "#/talk" });
+  assert.deepEqual(Offline.shellBackStep("#/reading"), { action: "exit" });
+  assert.deepEqual(Offline.shellBackStep("#/today"), { action: "exit" });
+});
+
 test("paid dialogue orders are counted before sync", () => {
   const ops = [
     { kind: "order", status: "pending", path: "/api/dialogue/cet4-01/order" },
