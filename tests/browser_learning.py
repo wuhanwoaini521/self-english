@@ -189,9 +189,21 @@ def exercise(browser, url):
 
     phone.goto(url + "/#/vocab")
     expect(phone.locator(".vocab-word")).to_be_visible()
+    expect(phone.locator(".vocab-grades .vocab-next-btn")).to_have_text("下一个")
+    phone_next = phone.locator(".vocab-grades .vocab-next-btn").bounding_box()
+    assert phone_next["height"] >= 44 and phone_next["width"] >= 44
     pc.goto(url + "/#/vocab")
     expect(pc.locator(".vocab-word")).to_be_visible()
-    expect(pc.locator(".vocab-grades .gloss-mark-btn")).to_contain_text("会")
+    expect(pc.locator(".vocab-grades .gloss-mark-btn.is-know")).to_have_text("会")
+    expect(pc.locator(".vocab-grades .vocab-next-btn")).to_have_text("下一个")
+    know_box = pc.locator(".vocab-grades .gloss-mark-btn.is-know").bounding_box()
+    next_box = pc.locator(".vocab-grades .vocab-next-btn").bounding_box()
+    assert know_box["height"] >= 44 and know_box["width"] >= 44
+    assert next_box["height"] >= 44 and next_box["width"] >= 44
+    pc.locator(".vocab-grades .vocab-next-btn").click()
+    assert "第 2 页" in pc.locator(".study-deck").get_attribute("aria-label")
+    pc.locator(".study-deck .deck-arrow.prev").click()
+    assert "第 1 页" in pc.locator(".study-deck").get_attribute("aria-label")
     pc.emulate_media(reduced_motion="reduce")
     reduced_layers = pc.evaluate("""() => ['::before', '::after'].map(pseudo => {
       const style = getComputedStyle(document.querySelector('.study-deck'), pseudo);

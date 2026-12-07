@@ -1939,6 +1939,14 @@ function cardDeck(card, index, total, changePage, label) {
     arrow.onclick = () => move(delta);
     deck.append(arrow);
   }
+  const nextControl = card.querySelector("[data-deck-next]");
+  if (nextControl) {
+    nextControl.disabled = index + 1 >= total;
+    nextControl.addEventListener("click", (event) => {
+      event.stopPropagation();
+      move(1);
+    });
+  }
   deck.onkeydown = event => {
     if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.altKey || event.ctrlKey || event.shiftKey) return;
     event.preventDefault();
@@ -2398,6 +2406,14 @@ function renderTeachCard(item, index, total) {
     const grades = document.createElement("div");
     grades.className = "vocab-grades is-single";
     appendKnowButtons(grades, item.status, (result) => markQueueItem(item, result));
+    const next = document.createElement("button");
+    next.type = "button";
+    next.className = "gloss-mark-btn vocab-next-btn";
+    next.dataset.deckNext = "";
+    next.textContent = "下一个";
+    const know = grades.querySelector(".gloss-mark-btn.is-know");
+    if (know) know.after(next);
+    else grades.append(next);
     actions.append(grades);
   }
   if (!item.headword_id && index + 1 === total) {

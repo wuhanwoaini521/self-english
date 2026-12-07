@@ -319,11 +319,18 @@ button.vocab-flip:hover { background: #ececec; }
 }
 
 .vocab-grades.is-single {
-  grid-template-columns: 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.vocab-grades.is-single .gloss-mark-btn {
+.vocab-grades.is-single .gloss-mark-btn,
+.vocab-grades.is-single .vocab-next-btn {
   width: 100%;
+  min-height: 2.75rem;
+}
+
+.vocab-grades .vocab-next-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .vocab-grades .grade {
