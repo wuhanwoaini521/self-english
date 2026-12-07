@@ -51,6 +51,22 @@ def expect_study_deck(page):
     return layers
 
 
+def mark_gloss_unknown(page, article_url):
+    page.locator(".passage-card .mark-vocab").first.click()
+    actions = page.locator(".gloss-mark-actions button")
+    expect(actions).to_have_text(["不会", "会"])
+    left, right = actions.nth(0).bounding_box(), actions.nth(1).bounding_box()
+    assert left["x"] + left["width"] < right["x"]
+    assert abs(left["y"] - right["y"]) < 1
+    assert all(box["width"] >= 44 and box["height"] >= 44 for box in (left, right))
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    with page.expect_response(article_url), page.expect_response("**/api/headwords/*/mark") as saved:
+        page.get_by_role("button", name="不会", exact=True).click()
+    assert saved.value.ok
+    assert saved.value.json()["result"] == "unknown"
+    expect(page.locator(".gloss-card")).to_have_count(0)
+
+
 def exercise(browser, url):
     desktop = browser.new_context(viewport={"width": 1366, "height": 850})
     mobile = browser.new_context(viewport={"width": 393, "height": 852}, has_touch=True, is_mobile=True)
@@ -108,11 +124,13 @@ def exercise(browser, url):
     expect(pc.locator(".study-deck")).to_have_attribute("aria-label", "阅读，第 1 页，共 3 页")
     before = pc.locator(".passage-card .mark").count()
     assert before >= 1
+    mark_gloss_unknown(pc, f"**/api/readings/{first}")
+    expect(pc.locator(".passage-card .mark")).to_have_count(before)
     pc.locator(".passage-card .mark").first.click()
     expect(pc.locator(".study-deck")).to_have_attribute("aria-label", "阅读，第 1 页，共 3 页")
     expect(pc.locator(".gloss-card")).to_be_visible()
     expect(pc.get_by_role("button", name="会", exact=True)).to_be_visible()
-    expect(pc.get_by_role("button", name="不会", exact=True)).to_have_count(0)
+    expect(pc.get_by_role("button", name="不会", exact=True)).to_be_visible()
     held_refresh = {}
     def hold_article_refresh(route):
         held_refresh["route"] = route
@@ -157,6 +175,9 @@ def exercise(browser, url):
     }""")
     phone.locator(".study-deck .deck-arrow.prev").click()
     expect(phone.locator(".study-deck")).to_have_attribute("aria-label", "阅读，第 1 页，共 3 页")
+    phone.reload()
+    expect(phone.locator(".passage-card .mark")).to_have_count(after)
+    mark_gloss_unknown(phone, f"**/api/readings/{first}")
     phone.reload()
     expect(phone.locator(".passage-card .mark")).to_have_count(after)
 

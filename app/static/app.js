@@ -1,9 +1,9 @@
 const PAGES = [
-  { id: "today", label: "今天", icon: "🏠" },
-  { id: "vocab", label: "词汇", icon: "✨" },
-  { id: "reading", label: "阅读", icon: "📖" },
-  { id: "talk", label: "对话", icon: "💬" },
-  { id: "progress", label: "进度", icon: "📊" },
+  { id: "today", label: "今天", icon: "home" },
+  { id: "vocab", label: "词汇", icon: "sparkle" },
+  { id: "reading", label: "阅读", icon: "book" },
+  { id: "talk", label: "对话", icon: "talk" },
+  { id: "progress", label: "进度", icon: "chart" },
 ];
 
 const state = {
@@ -526,7 +526,7 @@ function paintNav() {
         const icon = document.createElement("span");
         icon.className = "nav-ico";
         icon.setAttribute("aria-hidden", "true");
-        icon.textContent = item.icon;
+        icon.append(heroIcon(item.icon));
         const label = document.createElement("span");
         label.className = "nav-label";
         label.textContent = item.label;
@@ -933,7 +933,7 @@ function openGloss(anchor, mark) {
     } catch (error) {
       setError(error.message);
     }
-  });
+  }, { alwaysShowUnknown: true });
   card.append(kind, word, row, meta, actions);
   document.body.append(backdrop, card);
   if (mobile) backdrop.addEventListener("click", closeGloss);
@@ -972,10 +972,10 @@ async function refreshReadingInPlace(articleId) {
   }
 }
 
-function appendKnowButtons(root, status, onPick) {
+function appendKnowButtons(root, status, onPick, { alwaysShowUnknown = false } = {}) {
   const known = status === "known" || status === "due";
-  const buttons = [["会", "known"]];
-  if (known) buttons.push(["还不会", "unknown"]);
+  const buttons = alwaysShowUnknown ? [["不会", "unknown"], ["会", "known"]] : [["会", "known"]];
+  if (known && !alwaysShowUnknown) buttons.push(["还不会", "unknown"]);
   buttons.forEach(([label, result]) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -1194,7 +1194,12 @@ function lessonTone(lessonNo) {
 
 const HERO_ICON_PATHS = {
   cap: "M3 9.5 12 5l9 4.5-9 4.5L3 9.5Zm2.2 2.2v3.1c0 1.7 3 3.2 6.8 3.2s6.8-1.5 6.8-3.2v-3.1",
-  book: "M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5V5.5Zm0 0A2.5 2.5 0 0 0 6.5 8H20",
+  book: "M3 5.5A2.5 2.5 0 0 1 5.5 3H21v17H5.5A2.5 2.5 0 0 0 3 22V5.5Zm0 0A2.5 2.5 0 0 0 5.5 8H21",
+  home: "m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1V10Z",
+  sparkle: "m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3Zm7 12 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z",
+  talk: "M21 11.5a8.4 8.4 0 0 1-8.5 8.5 9 9 0 0 1-4-.9L3 21l1.9-4.8a8.2 8.2 0 0 1-.9-4.2A8.4 8.4 0 0 1 12.5 4h.5a8.4 8.4 0 0 1 8 7.5Z",
+  chart: "M3 3h6v18H3zM10 11h5v10h-5zM16 6h5v15h-5z",
+  calendar: "M7 3v4m10-4v4M4 9h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z",
   clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
   check: "M20 6 9 17l-5-5",
   info: "M12 10v6M12 7h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
@@ -1252,7 +1257,7 @@ function todayStatusNode(due) {
   const status = document.createElement(hasCards ? "button" : "p");
   status.className = `today-status${hasCards ? " is-due is-action" : " is-clear"}`;
   const text = document.createElement("span");
-  text.textContent = hasCards ? `今天有 ${due.length} 张卡待复习` : "今天没有到期复习卡";
+  text.textContent = hasCards ? `待复习 ${due.length} 张` : "复习已清空";
   status.append(heroIcon(hasCards ? "clock" : "check"), text);
   if (hasCards) {
     status.type = "button";
@@ -1281,7 +1286,7 @@ function renderToday() {
   cover.className = "today-cover";
   const mark = document.createElement("div");
   mark.className = "today-mark";
-  const markIcon = heroIcon("book");
+  const markIcon = heroIcon("calendar");
   markIcon.classList.add("today-mark-icon");
   const markNo = document.createElement("span");
   markNo.className = "today-mark-no";
@@ -1309,36 +1314,16 @@ function renderToday() {
   );
   meta.append(levelPill, indexPill);
   const title = document.createElement("h1");
-  title.textContent = viewingOther ? state.lesson.title_zh : state.today.title_zh;
-  const englishTitle = document.createElement("p");
-  englishTitle.className = "today-english-title";
-  englishTitle.textContent = state.lesson?.title || "";
+  title.textContent = state.lesson?.title || "";
+  const subtitle = document.createElement("p");
+  subtitle.className = "today-zh-title";
+  subtitle.textContent = viewingOther ? state.lesson.title_zh : state.today.title_zh;
   const sourceText = document.createElement("span");
   sourceText.textContent = state.lesson?.source_note || "原创种子课。朗读为系统朗读。";
   const source = document.createElement("p");
   source.className = "audio-tag today-source";
   source.append(heroIcon("info"), sourceText);
-  const note = todayStatusNode(due);
-  body.append(meta, title);
-  if (englishTitle.textContent) body.append(englishTitle);
-  if (total) {
-    const progress = document.createElement("div");
-    progress.className = "today-progress";
-    const progressLabel = document.createElement("p");
-    progressLabel.className = "today-progress-label";
-    const progressText = document.createElement("span");
-    progressText.textContent = `已读完 ${doneCount} / ${total} 篇`;
-    progressLabel.append(heroIcon("book"), progressText);
-    const track = document.createElement("div");
-    track.className = "today-progress-track";
-    const fill = document.createElement("div");
-    fill.className = "today-progress-fill";
-    fill.style.width = `${Math.round((doneCount / total) * 100)}%`;
-    track.append(fill);
-    progress.append(progressLabel, track);
-    body.append(progress);
-  }
-  body.append(note, source);
+  body.append(meta, title, subtitle);
   const foot = document.createElement("div");
   foot.className = "today-foot";
   const action = document.createElement("button");
@@ -1360,8 +1345,10 @@ function renderToday() {
   cover.append(mark, body, foot);
   lesson.append(cover);
 
-  const energy = document.createElement("section");
-  energy.className = "card today-energy";
+  const energy = document.createElement("div");
+  energy.className = "today-stats";
+  const progressPanel = document.createElement("section");
+  progressPanel.className = "card today-progress-panel";
   const ring = document.createElement("div");
   ring.className = "energy-ring";
   ring.style.background = todayRing(queue);
@@ -1386,33 +1373,25 @@ function renderToday() {
   energyTitle.textContent = `已读完 ${doneCount} 篇`;
   const energyNote = document.createElement("p");
   energyNote.className = "audio-tag energy-note";
-  energyNote.textContent = dueCount
-    ? `还有 ${dueCount} 张卡到期，先复习再继续。`
-    : "今天没有到期复习，按自己的节奏继续。";
-  const chips = document.createElement("div");
-  chips.className = "energy-chips";
-  const levelChip = document.createElement("span");
-  levelChip.className = "energy-chip is-level";
-  levelChip.append(heroIcon("star"), document.createTextNode(todayStage(doneCount, total)));
-  const dueChip = document.createElement("span");
-  dueChip.className = "energy-chip is-due";
-  dueChip.append(
-    heroIcon("clock"),
-    document.createTextNode(dueCount ? `待复习 ${dueCount} 张` : "复习已清空"),
-  );
-  const leftChip = document.createElement("span");
-  leftChip.className = "energy-chip";
-  leftChip.append(
-    heroIcon("book"),
-    document.createTextNode(`剩余 ${Math.max(total - doneCount, 0)} 篇`),
-  );
-  chips.append(levelChip, dueChip, leftChip);
-  energyCopy.append(energyKicker, energyTitle, energyNote, chips);
-  energy.append(ring, energyCopy);
+  energyTitle.textContent = `已读完 ${doneCount} 篇`;
+  energyNote.textContent = `共 ${total} 篇 · ${todayStage(doneCount, total)}`;
+  energyCopy.append(energyKicker, energyTitle, energyNote);
+  progressPanel.append(ring, energyCopy);
+
+  const reviewPanel = document.createElement("section");
+  reviewPanel.className = "card today-review-panel";
+  const reviewStatus = todayStatusNode(due);
+  const reviewNote = document.createElement("p");
+  reviewNote.className = "today-review-note";
+  reviewNote.textContent = dueCount ? `有 ${dueCount} 张卡片待复习` : "今天没有到期卡片";
+  reviewPanel.append(reviewStatus, reviewNote);
+  energy.append(progressPanel, reviewPanel);
+
+  source.classList.add("today-source-note");
 
   const page = document.createElement("div");
   page.className = "today-page";
-  page.append(lesson, energy);
+  page.append(lesson, energy, source);
   if (queue.length) page.append(renderTodayShelf(queue));
   root.append(page);
   return root;
@@ -1469,15 +1448,17 @@ function renderTodayShelf(queue) {
       copy.className = "today-index-copy";
       const name = document.createElement("p");
       name.className = "english";
-      name.textContent = item.title_zh;
+      const reading = state.readings.find((entry) => entry.id === item.id);
+      name.textContent = reading?.title || item.title_zh;
       copy.append(name);
-      if (item.status !== "unread") {
-        const status = document.createElement("p");
-        status.className = "audio-tag";
-        status.textContent = item.label || "可读";
-        copy.append(status);
-      }
-      btn.append(no, copy);
+      const subtitle = document.createElement("p");
+      subtitle.className = "today-index-subtitle";
+      subtitle.textContent = item.title_zh;
+      copy.append(subtitle);
+      const status = document.createElement("span");
+      status.className = "today-index-status";
+      status.textContent = item.status === "current" ? "正在读" : item.status === "done" ? "已读完" : "未开始";
+      btn.append(no, copy, status);
       btn.addEventListener("click", () => go("reading", item.id));
       row.append(btn);
       list.append(row);
