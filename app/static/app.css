@@ -1203,6 +1203,34 @@ textarea { min-height: 7rem; resize: vertical; }
   line-height: 1.55;
 }
 
+.dialogue-scene-title-en {
+  margin: 0.2rem 0 0.65rem;
+  color: var(--muted);
+  font-size: 1.05rem;
+  line-height: 1.5;
+}
+
+.dialogue-scene-context {
+  padding: 0.8rem 0.9rem;
+  background: var(--fill);
+  border-radius: 1rem;
+}
+
+.dialogue-transcript {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+}
+
+.dialogue-transcript .script {
+  margin: 0;
+}
+
+.dialogue-transcript .english.sentence {
+  font-size: 1.12rem;
+  line-height: 1.6;
+}
+
 .talk-checks {
   list-style: none;
   display: flex;
@@ -2943,7 +2971,7 @@ body {
     radial-gradient(circle at 7% 7%, var(--bg-glow-one), transparent 26rem),
     radial-gradient(circle at 93% 10%, var(--bg-glow-two), transparent 24rem),
     radial-gradient(circle at 82% 90%, var(--bg-glow-three), transparent 28rem),
-    linear-gradient(155deg, var(--bg-start), var(--bg-mid) 50%, var(--bg-end));
+    linear-gradient(135deg, var(--bg-start), var(--bg-mid) 50%, var(--bg-end));
   background-attachment: fixed;
   font-family: var(--sans);
 }
@@ -5273,6 +5301,70 @@ body:has(.view:not(.is-today)) .today-task {
   box-shadow: var(--surface-shadow);
 }
 
+/* Staggered halftone dots fade diagonally across the page background. */
+:root {
+  --bg-base: #f6f6f7;
+}
+
+:root[data-theme="dark"] {
+  --bg-base: #121419;
+}
+
+body,
+body:has(.view.is-today),
+body:has(.view:not(.is-today)) {
+  background-color: var(--bg-base);
+  background-image: none;
+}
+
+.pixel-dither-bg {
+  position: relative;
+  background-color: #f6f6f7;
+}
+
+.app.pixel-dither-bg::before {
+  display: block;
+  position: fixed;
+  inset: 0;
+  content: "";
+  pointer-events: none;
+  z-index: 0;
+  filter: none;
+  transform: none;
+  background-image: url("data:image/svg+xml,%3Csvg width='16' height='16' viewBox='0 0 16 16' xmlns='http://www.w3.org/2000/svg'%3E%3Crect x='2' y='2' width='2.5' height='2.5' fill='%2394a3b8' fill-opacity='0.32'/%3E%3Crect x='10' y='6' width='2.5' height='2.5' fill='%2394a3b8' fill-opacity='0.22'/%3E%3Crect x='6' y='12' width='2.5' height='2.5' fill='%2394a3b8' fill-opacity='0.28'/%3E%3C/svg%3E");
+  background-size: 16px 16px;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+  -webkit-mask-position: top left;
+  mask-position: top left;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-image: linear-gradient(
+    135deg,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.45) 38%,
+    rgba(0, 0, 0, 0) 70%
+  );
+  mask-image: linear-gradient(
+    135deg,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.45) 38%,
+    rgba(0, 0, 0, 0) 70%
+  );
+}
+
+:root[data-theme="dark"] .pixel-dither-bg {
+  background-color: #121419;
+}
+
+body::before { display: none; }
+body::after { display: none; }
+
+.app {
+  z-index: 2;
+  isolation: isolate;
+}
+
 body:has(.view:not(.is-today)) .today-task h1,
 body:has(.view:not(.is-today)) .today-task .today-english-title,
 body:has(.view:not(.is-today)) .today-task .today-source,
@@ -5301,6 +5393,143 @@ body:has(.view:not(.is-today)) .today-task .today-progress-label {
   body:has(.view:not(.is-today)) .theme-toggle { width: 2.8rem; height: 2.8rem; }
 }
 
+/* Keep the topbar controls on one shared rounded-square system. */
+#sync-button:not([hidden]),
+#home-base:not([hidden]),
+#theme-toggle,
+#zh-toggle {
+  display: flex;
+  flex: 0 0 3rem;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  min-width: 3rem;
+  height: 3rem;
+  min-height: 3rem;
+  padding: 0.2rem;
+  border: 1px solid var(--control-border);
+  border-radius: 0.875rem;
+  background: var(--control-surface);
+  color: var(--ink);
+  box-shadow: none;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 120ms ease;
+}
+
+#sync-button:not([hidden]),
+#home-base:not([hidden]) {
+  white-space: nowrap;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+#sync-button {
+  position: relative;
+}
+
+.sync-status-icon {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+
+.sync-toggle-count {
+  position: absolute;
+  top: 0.08rem;
+  right: 0.08rem;
+  display: grid;
+  min-width: 0.95rem;
+  height: 0.95rem;
+  place-items: center;
+  padding: 0 0.12rem;
+  border: 1px solid var(--control-surface);
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--control-surface);
+  font-size: 0.55rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+#sync-button.is-syncing .sync-status-icon {
+  animation: sync-status-spin 1s linear infinite;
+}
+
+#sync-button.is-error .sync-status-icon { color: var(--warn); }
+#sync-button.is-offline .sync-status-icon { color: var(--muted); }
+
+@keyframes sync-status-spin {
+  to { transform: rotate(360deg); }
+}
+
+#theme-toggle .theme-toggle-icon { font-size: 1.2rem; }
+#theme-toggle .theme-toggle-label { display: none; }
+
+#zh-toggle {
+  padding: 0.2rem;
+}
+
+#zh-toggle .zh-toggle-track {
+  width: 2.25rem;
+  height: 1.35rem;
+  border-color: var(--control-border);
+  background: var(--fill);
+}
+
+#zh-toggle[aria-checked="true"] .zh-toggle-track {
+  background: var(--muted);
+}
+
+#zh-toggle .zh-toggle-thumb {
+  top: 0.1rem;
+  left: 0.1rem;
+  display: grid;
+  width: 1rem;
+  height: 1rem;
+  place-items: center;
+  background: #FFFFFF;
+}
+
+#zh-toggle[aria-checked="true"] .zh-toggle-thumb {
+  transform: translateX(1rem);
+}
+
+#zh-toggle .zh-toggle-language-icon {
+  display: block;
+  width: 0.66rem;
+  height: 0.66rem;
+  color: #3E4148;
+}
+
+#zh-toggle .zh-toggle-language-icon circle,
+#zh-toggle .zh-toggle-language-icon path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#sync-button:not([hidden]):hover,
+#home-base:not([hidden]):hover,
+#theme-toggle:hover,
+#zh-toggle:hover {
+  border-color: var(--muted);
+}
+
+#sync-button:not([hidden]):active,
+#home-base:not([hidden]):active,
+#theme-toggle:active,
+#zh-toggle:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #sync-button:not([hidden]),
+  #home-base:not([hidden]),
+  #theme-toggle,
+  #zh-toggle { transition: none; }
+  #sync-button.is-syncing .sync-status-icon { animation: none; }
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .card,
   .panel,
@@ -5318,4 +5547,8 @@ body:has(.view:not(.is-today)) .today-task .today-progress-label {
   .topbar { background: var(--opaque-topbar); }
   .tabbar { background: var(--opaque-tabbar); }
   .sidebar { background: var(--opaque-sidebar); }
+}
+
+:root:not([data-theme="dark"]) body:has(.view.is-article) .reading-article .study-deck > .passage-card {
+  background: #ffffff;
 }

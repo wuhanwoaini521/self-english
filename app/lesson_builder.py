@@ -145,12 +145,14 @@ def _lesson(
     dialogue: list[dict],
     questions: list[dict],
     goals: list[tuple[str, str, list[str]]],
-    passage: dict,
+    passage: dict | None,
+    scene_only: bool = False,
+    talk_topic: bool = True,
     month: int = 1,
     source_note: str | None = None,
     level: str = "A1",
 ) -> dict:
-    expressions = _fill_exprs_from_passage(list(expressions), passage)
+    expressions = _fill_exprs_from_passage(list(expressions), passage or {})
     return {
         "id": lesson_id,
         "title": title,
@@ -159,6 +161,8 @@ def _lesson(
         "month": month,
         "source": "original",
         "source_note": source_note or SOURCE_NOTE,
+        "scene_only": scene_only,
+        "talk_topic": talk_topic,
         "task": {
             "title_zh": task_title_zh,
             "placeholder": task_placeholder,
@@ -195,7 +199,7 @@ def _lesson(
             }
             for index, item in enumerate(dialogue, start=1)
         ],
-        "passage": {
+        "passage": None if passage is None else {
             "title_zh": passage.get("title_zh") or "短文",
             "paragraphs": list(passage.get("paragraphs") or []),
         },

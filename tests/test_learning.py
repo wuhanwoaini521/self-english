@@ -62,6 +62,22 @@ class LearningDbTest(unittest.TestCase):
             ],
         )
         self.assertTrue(all(item["level"] == "CET-4" for item in month2))
+        month3 = [item for item in self.seed.LESSONS if item["month"] == 3]
+        self.assertEqual(
+            [item["id"] for item in month3],
+            [
+                "product-13-word-popup",
+                "product-14-selected-state",
+                "dialogue-ui-feedback-scene",
+                "dialogue-review-buttons",
+                "dialogue-selected-state",
+                "dialogue-keep-study-flow",
+            ],
+        )
+        month3_readings = [item for item in self.seed.READING_LESSONS if item["month"] == 3]
+        self.assertEqual([item["id"] for item in month3_readings], ["product-13-word-popup", "product-14-selected-state"])
+        dialogue_scenes = [item for item in month3 if item["scene_only"] and item["passage"] is None]
+        self.assertEqual(len(dialogue_scenes), 4)
 
         payload = self.learning.lesson_payload(self.seed.LESSON_ID)
         first = payload["dialogue"][0]
@@ -136,7 +152,7 @@ class LearningDbTest(unittest.TestCase):
         self.assertEqual(first["level"], "CET-4")
         self.assertGreaterEqual(len(self.seed.LESSONS), 6)
         total_marks = 0
-        for lesson in self.seed.LESSONS:
+        for lesson in self.seed.READING_LESSONS:
             payload = self.learning.reading_payload(lesson["id"])
             passage = payload["passage"]
             words = sum(len(para["english"].split()) for para in passage["paragraphs"])
@@ -154,11 +170,36 @@ class LearningDbTest(unittest.TestCase):
         self.assertIn("phrase", {mark["kind"] for mark in first_marks})
         heads = {mark["headword"] for mark in first_marks}
         self.assertTrue({"term", "neat", "timetable"} <= heads)
+        pilot = self.learning.lesson_payload("dialogue-ui-feedback-scene")
+        self.assertEqual(pilot["title_zh"], "保留配色，只把背景调柔和")
+        self.assertIsNone(pilot["passage"])
+        self.assertEqual(len(pilot["dialogue"]), 9)
+        self.assertEqual(pilot["dialogue"][0]["speaker_zh"], "Mira · 产品负责人")
+        self.assertEqual(pilot["dialogue"][-1]["speaker_zh"], "Mira · 产品负责人")
+        for article_id in ("product-13-word-popup", "product-14-selected-state"):
+            article = self.learning.reading_payload(article_id)
+            self.assertGreaterEqual(
+                sum(len(para["english"].split()) for para in article["passage"]["paragraphs"]),
+                160,
+            )
+            self.assertTrue(article["scene_only"])
         listed = self.learning.readings_list()["items"]
-        self.assertEqual(len(listed), len(self.seed.LESSONS))
+        self.assertEqual(len(listed), len(self.seed.READING_LESSONS))
+        self.assertNotIn(pilot["id"], {item["id"] for item in listed})
+        self.assertTrue({"product-13-word-popup", "product-14-selected-state"} <= {item["id"] for item in listed})
         self.assertEqual(listed[0]["id"], self.seed.FIRST_LESSON_ID)
         self.assertGreater(listed[0]["word_count"], 0)
-        self.assertEqual(len(self.learning.talk_topics()["items"]), len(self.seed.LESSONS))
+        topics = self.learning.talk_topics()["items"]
+        self.assertEqual(len(topics), len(self.seed.TALK_TOPICS))
+        self.assertNotIn("product-13-word-popup", {item["id"] for item in topics})
+        self.assertNotIn("product-14-selected-state", {item["id"] for item in topics})
+        self.assertIn(pilot["id"], {item["id"] for item in topics})
+        self.assertTrue(next(item for item in topics if item["id"] == pilot["id"])["scene_only"])
+        scene_ids = {item["id"] for item in self.seed.LESSONS if item["passage"] is None}
+        topic_by_id = {item["id"]: item for item in topics}
+        self.assertEqual(len(scene_ids), 4)
+        self.assertTrue(all(topic_by_id[item]["scene_only"] for item in scene_ids))
+        self.assertTrue(all(len(self.learning.lesson_payload(item)["dialogue"]) == 9 for item in scene_ids))
         queue = self.learning.vocab_queue()["items"]
         self.assertGreater(len(queue), 20)
         self.assertIn("deadline", {item["headword_id"] for item in queue})
@@ -387,7 +428,7 @@ class LearningDbTest(unittest.TestCase):
         self.assertEqual(today["lesson_id"], first["id"])
         self.assertEqual(today["title_zh"], first["title_zh"])
         self.assertEqual(today["lesson_no"], 1)
-        self.assertEqual(today["lesson_total"], len(self.seed.LESSONS))
+        self.assertEqual(today["lesson_total"], len(self.seed.READING_LESSONS))
         self.assertEqual(today["action"], "去阅读")
         self.assertTrue(today["has_next"])
         self.assertEqual(today["lessons"][0]["status"], "current")
@@ -432,24 +473,26 @@ class LearningDbTest(unittest.TestCase):
         self.assertEqual(month1["label"], "已完成")
         self.assertEqual(month2["status"], "in_progress")
         self.assertEqual(overview["month_done"], 1)
-        self.assertEqual(overview["lesson_total"], len(self.seed.LESSONS))
-        self.assertEqual(len(overview["lessons"]), len(self.seed.LESSONS))
+        self.assertEqual(overview["lesson_total"], len(self.seed.READING_LESSONS))
+        self.assertEqual(len(overview["lessons"]), len(self.seed.READING_LESSONS))
 
     def test_all_lessons_done(self):
-        for lesson in self.seed.LESSONS:
+        for lesson in self.seed.READING_LESSONS:
             self.learning.save_progress(lesson["id"], {"step": "done"})
         today = self.learning.today()
-        self.assertEqual(today["lesson_id"], self.seed.LESSONS[-1]["id"])
+        self.assertEqual(today["lesson_id"], self.seed.READING_LESSONS[-1]["id"])
         self.assertEqual(today["action"], "再看阅读")
         self.assertFalse(today["has_next"])
         self.assertTrue(all(item["status"] == "done" for item in today["lessons"]))
         overview = self.learning.progress_overview()
-        self.assertEqual(len(overview["completed_lessons"]), len(self.seed.LESSONS))
+        self.assertEqual(len(overview["completed_lessons"]), len(self.seed.READING_LESSONS))
         month1 = next(item for item in overview["roadmap"] if item["id"] == "m1")
         month2 = next(item for item in overview["roadmap"] if item["id"] == "m2")
         self.assertEqual(month1["status"], "done")
         self.assertEqual(month2["status"], "done")
-        self.assertEqual(overview["month_done"], 2)
+        month3 = next(item for item in overview["roadmap"] if item["id"] == "m3")
+        self.assertEqual(month3["status"], "done")
+        self.assertEqual(overview["month_done"], 3)
 
     def test_overview_charts_follow_reviews(self):
         empty = self.learning.progress_overview()

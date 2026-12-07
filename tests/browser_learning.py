@@ -20,7 +20,13 @@ from scripts.build_catalog import write_catalog
 
 def expect_study_deck(page):
     expect(page.locator(".study-deck")).to_be_visible()
-    assert "gradient" in page.evaluate("getComputedStyle(document.body).backgroundImage")
+    background = page.locator(".pixel-dither-bg").evaluate("""el => {
+      const style = getComputedStyle(el, '::before');
+      return {image: style.backgroundImage, mask: style.maskImage, pointerEvents: style.pointerEvents};
+    }""")
+    assert "data:image/svg+xml" in background["image"]
+    assert "linear-gradient" in background["mask"]
+    assert background["pointerEvents"] == "none"
     layers = page.evaluate("""() => ['::before', '::after'].map(pseudo => {
       const style = getComputedStyle(document.querySelector('.study-deck'), pseudo);
       return {
@@ -82,8 +88,8 @@ def exercise(browser, url):
     pc.goto(url + "/#/reading")
     phone.goto(url + "/#/reading")
     expect(pc.get_by_role("heading", name="长篇精读")).to_be_visible()
-    expect(pc.locator(".today-lesson-btn")).to_have_count(12)
-    expect(phone.locator(".today-lesson-btn")).to_have_count(12)
+    expect(pc.locator(".today-lesson-btn")).to_have_count(14)
+    expect(phone.locator(".today-lesson-btn")).to_have_count(14)
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
     pc.locator(".today-lesson-btn").first.click()
@@ -210,16 +216,37 @@ def exercise(browser, url):
     phone.locator(".talk-actions .primary").click()
     expect(phone.locator(".talk-ok")).to_be_visible()
 
+    for page in (pc, phone):
+        for scene_id in (
+            "dialogue-ui-feedback-scene",
+            "dialogue-review-buttons",
+            "dialogue-selected-state",
+            "dialogue-keep-study-flow",
+        ):
+            page.goto(url + f"/#/talk/{scene_id}")
+            expect(page.locator(".dialogue-transcript .script")).to_have_count(9)
+            expect(page.locator(".dialogue-transcript .english").first).to_be_visible()
+            expect(page.locator(".dialogue-transcript .zh").first).to_be_visible()
+            expect(page.locator("#talk-input")).to_have_count(0)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.get_by_role("button", name="返回话题列表").click()
+            expect(page.get_by_role("heading", name="选一个话题")).to_be_visible()
+        for article_id in ("product-13-word-popup", "product-14-selected-state"):
+            page.goto(url + f"/#/reading/{article_id}")
+            expect(page.locator(".passage-card")).to_be_visible()
+            expect(page.locator(".passage-card .mark").first).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
     pc.goto(url + "/#/today")
     expect(pc.locator(".today-task")).to_contain_text("这门选修该不该退")
     expect(pc.locator(".today-task .primary")).to_contain_text("阅读")
-    expect(pc.locator(".today-progress")).to_be_visible()
-    expect(pc.locator(".today-energy")).to_be_visible()
+    expect(pc.locator(".today-progress-panel")).to_be_visible()
+    expect(pc.locator(".today-review-panel")).to_be_visible()
     expect(pc.locator(".energy-ring")).to_be_visible()
     expect(pc.locator(".today-meta .hero-icon")).to_have_count(2)
     expect(pc.locator(".today-status .hero-icon")).to_have_count(1)
     expect(pc.locator(".today-foot .primary .hero-icon")).to_have_count(1)
-    for selector in (".today-task h1", ".today-task .audio-tag", ".today-task .primary"):
+    for selector in (".today-task h1", ".today-source-note", ".today-task .primary"):
         ratio = pc.locator(selector).first.evaluate("""el => {
           function luminance(color) {
             const rgb = color.match(/[0-9.]+/g).slice(0, 3).map(n => Number(n) / 255);
@@ -281,25 +308,25 @@ def exercise_offline(browser, url):
 
     page.route("**/*", abort_writes)
     page.get_by_role("button", name="会", exact=True).first.click()
-    expect(page.locator("#sync-button")).to_contain_text("待同步")
+    expect(page.locator("#sync-button")).to_have_attribute("aria-label", "待同步 1")
     expect(page.locator("#sync-note")).to_contain_text("已记下，回家后写入")
     page.unroute("**/*", abort_writes)
     page.locator("#sync-button").click()
-    expect(page.locator("#sync-button")).to_have_text("已同步", timeout=20000)
+    expect(page.locator("#sync-button")).to_have_attribute("aria-label", "已同步", timeout=20000)
     log = request("/api/review/log")
     assert sum(1 for item in log["items"] if item.get("result") == "known") == known_before + 1
     page.locator("#sync-button").click()
-    expect(page.locator("#sync-button")).to_have_text("已同步")
+    expect(page.locator("#sync-button")).to_have_attribute("aria-label", "已同步")
     assert sum(1 for item in request("/api/review/log")["items"] if item.get("result") == "known") == known_before + 1
     assert word not in {item.get("headword_id") or item.get("english") for item in request("/api/vocab/queue")["items"]}
 
     page.goto(url + "/#/reading/cet4-02-internship-email")
     page.route("**/*", abort_writes)
     page.get_by_role("button", name="Finish", exact=True).click()
-    expect(page.locator("#sync-button")).to_contain_text("待同步")
+    expect(page.locator("#sync-button")).to_have_attribute("aria-label", "待同步 1")
     page.unroute("**/*", abort_writes)
     page.locator("#sync-button").click()
-    expect(page.locator("#sync-button")).to_have_text("已同步", timeout=20000)
+    expect(page.locator("#sync-button")).to_have_attribute("aria-label", "已同步", timeout=20000)
     assert request("/api/lessons/cet4-02-internship-email/progress")["step"] == "done"
 
     progress = request("/api/lessons/cet4-01-drop-course/progress")

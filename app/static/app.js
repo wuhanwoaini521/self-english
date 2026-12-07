@@ -216,12 +216,38 @@ function paintSync() {
   const note = document.querySelector("#sync-note");
   const home = document.querySelector("#home-base");
   if (!button || !note) return;
+  const pendingCount = Math.max(0, Number(state.pendingSync) || 0);
   let label = "已同步";
-  if (state.syncing) label = "同步中";
-  else if (state.syncError) label = "同步失败";
-  else if (state.pendingSync) label = `待同步 ${state.pendingSync}`;
-  else if (state.offline) label = "离线";
-  button.textContent = label;
+  let iconName = "check";
+  if (state.syncing) {
+    label = "同步中";
+    iconName = "sync";
+  } else if (state.syncError) {
+    label = "同步失败";
+    iconName = "warning";
+  } else if (pendingCount) {
+    label = `待同步 ${pendingCount}`;
+    iconName = "clock";
+  } else if (state.offline) {
+    label = "离线";
+    iconName = "wifiOff";
+  }
+  const icon = heroIcon(iconName);
+  icon.classList.add("sync-status-icon");
+  button.replaceChildren(icon);
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.classList.toggle("is-syncing", Boolean(state.syncing));
+  button.classList.toggle("has-pending", pendingCount > 0);
+  button.classList.toggle("is-error", Boolean(state.syncError));
+  button.classList.toggle("is-offline", Boolean(state.offline));
+  if (pendingCount) {
+    const count = document.createElement("span");
+    count.className = "sync-toggle-count";
+    count.setAttribute("aria-hidden", "true");
+    count.textContent = pendingCount > 99 ? "99+" : String(pendingCount);
+    button.append(count);
+  }
   button.disabled = state.syncing;
   button.setAttribute("aria-busy", state.syncing ? "true" : "false");
   const bits = [];
@@ -641,7 +667,7 @@ async function loadCore() {
     let reading = null;
     if (page === "talk" && itemId) {
       lesson = await api(`/api/lessons/${itemId}`);
-      dialogue = await api(`/api/dialogue/${itemId}`);
+      if (!lesson.scene_only) dialogue = await api(`/api/dialogue/${itemId}`);
     } else if (page === "reading" && itemId) {
       reading = await api(`/api/readings/${itemId}`);
       lesson = reading;
@@ -1203,6 +1229,9 @@ const HERO_ICON_PATHS = {
   clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
   check: "M20 6 9 17l-5-5",
   info: "M12 10v6M12 7h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+  sync: "M20 7v5h-5M4 17v-5h5m9-2a7 7 0 0 0-12-3M7 16a7 7 0 0 0 12-3",
+  warning: "M12 9v4m0 4h.01M10.3 3.6 2.7 17a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 3.6a2 2 0 0 0-3.4 0Z",
+  wifiOff: "M2 2l20 20M8.5 8.5A10 10 0 0 1 20 12.5M3.5 12.5A10 10 0 0 0 3 13m5.5 3.5A5 5 0 0 1 12 16m0 4h.01",
   arrow: "M5 12h14M13 6l6 6-6 6",
   chevronDown: "m6 9 6 6 6-6",
   star: "m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1L3.2 9.4l6.1-.9L12 3Z",
@@ -1415,7 +1444,7 @@ function renderTodayShelf(queue) {
   count.textContent = `${done} / ${queue.length} 已读完`;
   head.append(intro, count);
   shelf.append(head);
-  const titles = { 1: "校园", 2: "工作与出国" };
+  const titles = { 1: "校园", 2: "工作与出国", 3: "产品界面协作" };
   const groups = [];
   queue.forEach((item) => {
     const key = titles[item.month] ? item.month : 0;
@@ -2482,11 +2511,13 @@ function renderRecallCard(item, index, total) {
 }
 
 function readingLessonMeta(id) {
-  return (state.today?.lessons || []).find((item) => item.id === id) || null;
+  return (state.today?.lessons || []).find((item) => item.id === id)
+    || (state.talkTopics || []).find((item) => item.id === id)
+    || null;
 }
 
 function groupLessons(items) {
-  const titles = { 1: "校园", 2: "工作与出国" };
+  const titles = { 1: "校园", 2: "工作与出国", 3: "产品界面协作" };
   const groups = [];
   items.forEach((item, index) => {
     const meta = readingLessonMeta(item.id);
@@ -2847,7 +2878,7 @@ function renderTalkTopics() {
   title.textContent = "选一个话题";
   const help = document.createElement("p");
   help.className = "audio-tag";
-  help.textContent = "和阅读分开。点进一题，用英文写出你的话。";
+  help.textContent = "选一个话题：可以读完整对话，也可以练习用英文回复。";
   intro.append(kicker, title, help);
   const count = document.createElement("p");
   count.className = "today-count";
@@ -2875,13 +2906,50 @@ function renderTalkTopics() {
     const name = document.createElement("p");
     name.className = "english";
     name.textContent = item.title_zh;
-    copy.append(name);
+    const detail = document.createElement("p");
+    detail.className = "audio-tag";
+    detail.textContent = item.scene_only ? "完整对话 · 中英对照" : "英文回复练习";
+    copy.append(name, detail);
     btn.append(badge, copy);
     btn.addEventListener("click", () => go("talk", item.id));
     row.append(btn);
     return row;
   });
   root.append(shelf);
+  return root;
+}
+
+function renderDialogueScene() {
+  const root = document.createDocumentFragment();
+  const lesson = state.lesson;
+  const backWrap = document.createElement("p");
+  const back = document.createElement("button");
+  back.type = "button";
+  back.className = "ghost";
+  back.textContent = "返回话题列表";
+  back.addEventListener("click", () => go("talk"));
+  backWrap.append(back);
+  root.append(backWrap);
+
+  const scene = document.createElement("section");
+  scene.className = "card dialogue-scene";
+  const kicker = document.createElement("p");
+  kicker.className = "kicker";
+  kicker.textContent = "完整对话场景 · 中英对照";
+  const title = document.createElement("h1");
+  title.textContent = lesson.task?.title_zh || lesson.title_zh;
+  const englishTitle = document.createElement("p");
+  englishTitle.className = "english dialogue-scene-title-en";
+  englishTitle.textContent = lesson.title || "";
+  const context = document.createElement("p");
+  context.className = "talk-brief dialogue-scene-context";
+  context.textContent = lesson.task?.brief_zh || "";
+  const transcript = document.createElement("div");
+  transcript.className = "dialogue-transcript";
+  transcript.setAttribute("aria-label", "完整中英对照对话");
+  (lesson.dialogue || []).forEach((line) => transcript.append(renderScriptLine(line)));
+  scene.append(kicker, title, englishTitle, context, transcript);
+  root.append(scene);
   return root;
 }
 
@@ -2892,6 +2960,7 @@ function renderTalk() {
     root.append(banner("empty", "打不开这个话题。"));
     return root;
   }
+  if (state.lesson.scene_only) return renderDialogueScene();
   const session = state.dialogue;
   const task = state.lesson?.task || {};
   const root = document.createDocumentFragment();

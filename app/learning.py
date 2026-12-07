@@ -553,11 +553,12 @@ def lesson_payload(lesson_id: str) -> dict:
             "level": lesson["level"],
             "source": lesson["source"],
             "source_note": lesson["source_note"],
+            "scene_only": bool(lesson_meta(lesson_id).get("scene_only")),
             "steps": list(STEPS),
             "step_zh": seed.STEP_ZH,
             "expressions": expressions,
             "dialogue": _lines(connection, lesson_id),
-            "passage": _passage_out(connection, lesson_id),
+            "passage": _passage_out(connection, lesson_id) if lesson_meta(lesson_id).get("passage") is not None else None,
             "questions": questions,
             "goals": [
                 {"id": item["id"], "label_zh": item["label_zh"]}
@@ -630,9 +631,9 @@ def lesson_meta(lesson_id: str) -> dict:
 
 
 def _current_lesson(connection: sqlite3.Connection) -> tuple[dict, dict, bool]:
-    last = seed.LESSONS[-1]
+    last = seed.READING_LESSONS[-1]
     last_progress = _progress_out(_progress_row(connection, last["id"]), last["id"])
-    for lesson in seed.LESSONS:
+    for lesson in seed.READING_LESSONS:
         progress = _progress_out(_progress_row(connection, lesson["id"]), lesson["id"])
         if progress["step"] != "done":
             return lesson, progress, False
@@ -840,7 +841,7 @@ def readings_list() -> dict:
     with connect() as connection:
         states = _headword_states(connection)
         items = []
-        for lesson in seed.LESSONS:
+        for lesson in seed.READING_LESSONS:
             passage = _passage_out(connection, lesson["id"])
             paras = (passage or {}).get("paragraphs") or []
             words = sum(len((para.get("english") or "").split()) for para in paras)
@@ -891,6 +892,8 @@ def _decorate_marks(paragraphs: list[dict], states: dict, now: str) -> list[dict
 
 def reading_payload(lesson_id: str) -> dict:
     payload = lesson_payload(lesson_id)
+    if payload.get("passage") is None:
+        raise HTTPException(status_code=404, detail="这是对话话题，请到对话页打开。")
     now = iso()
     with connect() as connection:
         states = _headword_states(connection)
@@ -944,8 +947,15 @@ def vocab_queue() -> dict:
 def talk_topics() -> dict:
     return {
         "items": [
-            {"id": lesson["id"], "title": lesson["title"], "title_zh": lesson["title_zh"]}
-            for lesson in seed.LESSONS
+            {
+                "id": lesson["id"],
+                "title": lesson["title"],
+                "title_zh": lesson["title_zh"],
+                "month": lesson["month"],
+                "lesson_no": index,
+                "scene_only": bool(lesson.get("scene_only", lesson.get("passage") is None)),
+            }
+            for index, lesson in enumerate(seed.TALK_TOPICS, start=1)
         ]
     }
 
@@ -1061,7 +1071,7 @@ def today() -> dict:
             action = "继续阅读"
             page = "reading"
         lessons = []
-        for item in seed.LESSONS:
+        for item in seed.READING_LESSONS:
             item_progress = _progress_out(_progress_row(connection, item["id"]), item["id"])
             no = seed.lesson_index(item["id"])
             if item_progress["step"] == "done":
@@ -1089,8 +1099,8 @@ def today() -> dict:
             "title_zh": lesson["title_zh"],
             "level": lesson["level"],
             "lesson_no": index,
-            "lesson_total": len(seed.LESSONS),
-            "has_next": (not all_done) and index < len(seed.LESSONS),
+            "lesson_total": len(seed.READING_LESSONS),
+            "has_next": (not all_done) and index < len(seed.READING_LESSONS),
             "lessons": lessons,
             "progress": progress,
             "due_count": due,
@@ -1666,7 +1676,7 @@ def _upsert_dialogue(
 
 
 def _month_done(connection: sqlite3.Connection, month: int) -> bool:
-    lessons = [item for item in seed.LESSONS if item["month"] == month]
+    lessons = [item for item in seed.READING_LESSONS if item["month"] == month]
     if not lessons:
         return False
     for lesson in lessons:
@@ -1695,7 +1705,7 @@ def progress_overview() -> dict:
         log = review_log(8)
         completed = []
         lessons = []
-        for lesson in seed.LESSONS:
+        for lesson in seed.READING_LESSONS:
             progress = _progress_out(_progress_row(connection, lesson["id"]), lesson["id"])
             started = progress["updated_at"] is not None
             lessons.append(
@@ -1720,7 +1730,7 @@ def progress_overview() -> dict:
         previous_done = True
         for item in seed.ROADMAP:
             month = item["month"]
-            has_lessons = any(lesson["month"] == month for lesson in seed.LESSONS)
+            has_lessons = any(lesson["month"] == month for lesson in seed.READING_LESSONS)
             if has_lessons and _month_done(connection, month):
                 status = "done"
                 label = "已完成"
@@ -1747,7 +1757,7 @@ def progress_overview() -> dict:
         ]
         return {
             "completed_lessons": completed,
-            "lesson_total": len(seed.LESSONS),
+            "lesson_total": len(seed.READING_LESSONS),
             "lessons": lessons,
             "due_count": due,
             "card_count": cards,
