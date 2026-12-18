@@ -20,6 +20,7 @@ const state = {
   readingIndex: 0,
   readingArticleId: "",
   vocabQueue: [],
+  vocabScrollKey: "",
   talkTopics: [],
   flipped: false,
   hideZh: false,
@@ -2579,6 +2580,13 @@ function vocabItemKey(item) {
   return String(item?.headword_id || item?.id || item?.english || "");
 }
 
+function vocabVisibleKey() {
+  const items = state.vocabQueue || [];
+  if (!items.length) return "";
+  const index = Math.min(Math.max(0, state.vocabIndex || 0), items.length - 1);
+  return `${vocabItemKey(items[index])}#${index}`;
+}
+
 function normalizeRecallAnswer(text) {
   return String(text || "")
     .trim()
@@ -4588,6 +4596,16 @@ function render() {
     progress: renderProgress,
   }[state.page];
   view.append(page());
+  if (state.page === "vocab") {
+    const cardKey = vocabVisibleKey();
+    if (cardKey && state.vocabScrollKey && cardKey !== state.vocabScrollKey) {
+      resetScrollUi();
+      window.scrollTo(0, 0);
+    }
+    state.vocabScrollKey = cardKey;
+  } else {
+    state.vocabScrollKey = "";
+  }
   const key = routeKeyOf(route);
   if (state.renderedRouteKey !== key) {
     state.renderedRouteKey = key;
