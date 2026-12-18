@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 
+from app.lessons.short_examples import SHORT_EXAMPLES
+
 SOURCE_NOTE = "本课为 self-english 原创种子，供个人学习。无真人录音，朗读使用设备系统语音。"
 MARK_KINDS = ("vocab", "grammar", "phrase")
 
@@ -101,12 +103,25 @@ def _expr(
     }
 
 
+MAX_FALLBACK_EXAMPLE = 120
+
+
+def _sentence_example(paragraph: str, needle: str) -> str:
+    """Fallback for marks without a SHORT_EXAMPLES entry: the sentence holding the word."""
+    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", paragraph.strip()) if part.strip()]
+    hits = [sentence for sentence in sentences if needle and needle.lower() in sentence.lower()]
+    if not hits:
+        return ""
+    shortest = min(hits, key=len)
+    if len(shortest) <= MAX_FALLBACK_EXAMPLE:
+        return shortest
+    return shortest[:MAX_FALLBACK_EXAMPLE].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
 def _fill_exprs_from_passage(expressions: list[dict], passage: dict | None) -> list[dict]:
     have = {item["slug"] for item in expressions}
     extra: list[dict] = []
     for para in (passage or {}).get("paragraphs") or []:
-        example_en = para.get("english") or ""
-        example_zh = para.get("chinese") or ""
         for mark in para.get("marks") or []:
             hw = (mark.get("headword") or mark.get("text") or "").strip()
             slug = re.sub(r"[^a-z0-9]+", "-", hw.lower()).strip("-")
@@ -114,6 +129,12 @@ def _fill_exprs_from_passage(expressions: list[dict], passage: dict | None) -> l
                 continue
             have.add(slug)
             kind = mark.get("kind") or "vocab"
+            short = SHORT_EXAMPLES.get(slug)
+            if short:
+                example_en, example_zh = short
+            else:
+                example_en = _sentence_example(para.get("english") or "", hw)
+                example_zh = ""
             extra.append(
                 _expr(
                     slug,

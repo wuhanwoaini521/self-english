@@ -240,7 +240,7 @@ LESSON_01 = _lesson(
                example_en="Two required courses have already piled on readings.", example_zh="两门必修已经堆了阅读。"),
         _vexpr("gpa", "GPA", "平均绩点", phonetic="/ˌdʒiː piː ˈeɪ/",
                note_zh="Grade Point Average。",
-               example_en="Not only your GPA but also your sleep is at stake.", example_zh="不仅绩点，睡眠也压上了。"),
+               example_en="A high GPA helps your application.", example_zh="高绩点对你的申请有帮助。"),
         _vexpr("quiz", "quiz", "小测验", phonetic="/kwɪz/",
                note_zh="比 exam 小的课堂测验。",
                example_en="They hope the first quiz is easy.", example_zh="他们指望第一次测验很容易。"),

@@ -112,6 +112,29 @@ class LearningDbTest(unittest.TestCase):
         self.assertEqual(kinds["deadline"], "vocab")
         self.assertEqual(kinds["would rather"], "grammar")
 
+    def test_vocab_examples_are_short_and_distinct(self):
+        with self.learning.connect() as connection:
+            rows = connection.execute(
+                "SELECT lesson_id, id, example_en, example_zh FROM expressions ORDER BY id"
+            ).fetchall()
+            paragraphs = [
+                para["english"]
+                for row in connection.execute("SELECT paragraphs_json FROM passages").fetchall()
+                for para in json.loads(row["paragraphs_json"])
+            ]
+        self.assertTrue(rows)
+        passage_texts = set(paragraphs)
+        by_lesson: dict[str, set[str]] = {}
+        for row in rows:
+            example = row["example_en"]
+            self.assertTrue(example, row["id"])
+            self.assertTrue(row["example_zh"], row["id"])
+            self.assertLessEqual(len(example), 90, row["id"])
+            self.assertNotIn(example, passage_texts, row["id"])
+            seen = by_lesson.setdefault(row["lesson_id"], set())
+            self.assertNotIn(example, seen, row["id"])
+            seen.add(example)
+
     def test_known_mark_hides_until_due(self):
         first, second = self.seed.LESSONS[0], self.seed.LESSONS[1]
         marks = [
