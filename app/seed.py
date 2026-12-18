@@ -7,6 +7,7 @@ from .lessons.cet4_unit1 import CET4_UNIT1
 from .lessons.cet4_unit2 import CET4_UNIT2
 from .lessons.dialogue_topics import DIALOGUE_TOPICS
 from .lessons.product_readings import PRODUCT_READINGS
+from .lessons.travel_readings import TRAVEL_READINGS
 
 __all__ = [
     "SOURCE_NOTE",
@@ -824,7 +825,7 @@ TAKE_BUS = _lesson(
     ],
 )
 
-LESSONS = [*CET4_UNIT1, *CET4_UNIT2, *PRODUCT_READINGS, *DIALOGUE_TOPICS]
+LESSONS = [*CET4_UNIT1, *CET4_UNIT2, *PRODUCT_READINGS, *TRAVEL_READINGS, *DIALOGUE_TOPICS]
 READING_LESSONS = [
     lesson for lesson in LESSONS
     if (lesson.get("passage") or {}).get("paragraphs")
@@ -853,7 +854,7 @@ ROADMAP = [
     {"id": "m1", "month": 1, "title_zh": "四级精读：校园、邮件、小组、兼职、出行与网传", "status": "in_progress"},
     {"id": "m2", "month": 2, "title_zh": "工作与出国：改签、满房、客户会、会上反对、延期、国外看病", "status": "pending"},
     {"id": "m3", "month": 3, "title_zh": "产品界面协作", "status": "pending"},
-    {"id": "m4", "month": 4, "title_zh": "出国办事", "status": "pending"},
+    {"id": "m4", "month": 4, "title_zh": "旅行进阶", "status": "pending"},
     {"id": "m5", "month": 5, "title_zh": "社会场景", "status": "pending"},
     {"id": "m6", "month": 6, "title_zh": "把工作、出行和办事串起来", "status": "pending"},
 ]

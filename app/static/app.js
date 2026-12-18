@@ -31,6 +31,9 @@ const state = {
   grammarExplain: {},
   vocabIndex: 0,
   vocabPhase: "learn",
+  recallDraft: "",
+  recallDraftKey: "",
+  recallCard: null,
   offline: false,
   pendingSync: 0,
   syncing: false,
@@ -41,9 +44,19 @@ const state = {
   serverBase: "",
   paidSync: "",
   allowPaid: false,
+  focusMode: "",
+  renderedRouteKey: "",
+  routeKey: "",
+  shadowOn: false,
+  shadowRouteKey: "",
 };
 
 const view = document.querySelector("#view");
+const focusBar = document.querySelector("#focus-bar");
+const focusBack = document.querySelector("#focus-back");
+const focusTitle = document.querySelector("#focus-title");
+const focusProgress = document.querySelector("#focus-progress");
+const focusFill = document.querySelector("#focus-progress-fill");
 const zhToggle = document.querySelector("#zh-toggle");
 const themeToggle = document.querySelector("#theme-toggle");
 const themeColor = document.querySelector("#theme-color");
@@ -64,7 +77,7 @@ let savedTheme = readThemePreference();
 function applyTheme(theme) {
   const dark = theme === "dark";
   document.documentElement.dataset.theme = dark ? "dark" : "light";
-  if (themeColor) themeColor.content = dark ? "#0B0D1A" : "#F7F4FF";
+  if (themeColor) themeColor.content = dark ? "#171512" : "#FDFCF7";
   if (!themeToggle) return;
   const action = `切换到${dark ? "亮色" : "暗色"}模式`;
   themeToggle.setAttribute("aria-pressed", String(dark));
@@ -495,7 +508,7 @@ function speakHint() {
   return "现在读不出来。把媒体音量打开，并在系统设置里确认文字转语音可用。英文仍可以看、可以练。";
 }
 
-function speak(text) {
+function speak(text, rate) {
   const clean = String(text || "").replace(/\s+/g, " ").trim();
   if (!clean) return;
   if (!window.speechSynthesis) {
@@ -514,7 +527,8 @@ function speak(text) {
   const utterance = new SpeechSynthesisUtterance(clean);
   const voice = englishVoice();
   utterance.lang = voice && voice.lang ? voice.lang : "en-US";
-  utterance.rate = 0.84;
+  const spokenRate = Number(rate);
+  utterance.rate = Number.isFinite(spokenRate) && spokenRate > 0 ? spokenRate : 0.84;
   if (voice) utterance.voice = voice;
   utterance.onerror = (event) => {
     if (event.error === "interrupted" || event.error === "canceled") return;
@@ -764,7 +778,17 @@ async function submitGradeNow(card, result, patch) {
 function banner(kind, text, retry) {
   const box = document.createElement("div");
   box.className = kind;
-  box.textContent = text;
+  if (kind === "empty") {
+    const icon = document.createElement("span");
+    icon.className = "empty-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.append(heroIcon("book"));
+    const copy = document.createElement("p");
+    copy.textContent = text;
+    box.append(icon, copy);
+  } else {
+    box.textContent = text;
+  }
   if (retry) {
     const button = document.createElement("button");
     button.type = "button";
@@ -775,6 +799,43 @@ function banner(kind, text, retry) {
     box.append(document.createElement("br"), button);
   }
   return box;
+}
+
+function skeletonLine(width) {
+  const line = document.createElement("span");
+  line.className = "skeleton-line";
+  if (width) line.style.width = width;
+  return line;
+}
+
+function renderSkeleton() {
+  const page = document.createElement("div");
+  page.className = "loading skeleton-page";
+  page.setAttribute("role", "status");
+  page.setAttribute("aria-label", "正在打开…");
+  const sr = document.createElement("span");
+  sr.className = "sr-only";
+  sr.textContent = "正在打开…";
+  page.append(sr);
+  const hero = document.createElement("div");
+  hero.className = "skeleton-card skeleton-hero";
+  hero.append(skeletonLine("34%"), skeletonLine("72%"), skeletonLine("48%"));
+  hero.lastElementChild.classList.add("skeleton-pill");
+  const list = document.createElement("div");
+  list.className = "skeleton-card";
+  for (let i = 0; i < 4; i += 1) {
+    const row = document.createElement("div");
+    row.className = "skeleton-row";
+    const dot = document.createElement("span");
+    dot.className = "skeleton-dot";
+    const copy = document.createElement("span");
+    copy.className = "skeleton-copy";
+    copy.append(skeletonLine(i === 1 ? "64%" : "52%"), skeletonLine("34%"));
+    row.append(dot, copy);
+    list.append(row);
+  }
+  page.append(hero, list);
+  return page;
 }
 
 function markIcon(kind) {
@@ -844,6 +905,609 @@ function speakButton(text) {
   button.dataset.speak = text;
   button.addEventListener("click", () => speak(button.dataset.speak || text));
   return button;
+}
+
+const SHADOW_DONE_KEY = "self-english-shadow-done";
+const SHADOW_SLOW_RATE = 0.7;
+const SHADOW_NORMAL_RATE = 0.95;
+const SHADOW_ABBREVIATIONS = new Set([
+  "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "mt", "ft",
+  "fig", "vol", "pp", "inc", "ltd", "co", "corp", "dept", "univ", "approx",
+  "gen", "col", "lt", "capt", "sgt", "rev", "hon", "pres", "gov", "sen", "rep",
+  "e.g", "i.e", "a.m", "p.m", "u.s", "u.k", "u.s.a", "ph.d",
+  "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+]);
+let shadowRate = SHADOW_NORMAL_RATE;
+const shadowMedia = {
+  recording: null,
+  recordRequest: 0,
+  urls: new Map(),
+  player: null,
+  micError: "",
+  notice: "",
+};
+
+function splitEnglishSentences(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const out = [];
+  let start = 0;
+  const isAbbreviationPeriod = (index) => {
+    let tokenStart = index;
+    while (tokenStart > 0 && /[A-Za-z0-9.]/.test(clean[tokenStart - 1])) tokenStart -= 1;
+    const raw = clean.slice(tokenStart, index);
+    if (!raw) return false;
+    const lower = raw.toLowerCase();
+    if (/^[A-Z]$/.test(raw)) return true;
+    if (/^(?:[A-Z]\.)+[A-Z]$/.test(raw)) return true;
+    if (/^(?:[A-Za-z]\.)+[A-Za-z]$/.test(raw) && SHADOW_ABBREVIATIONS.has(lower)) return true;
+    if (!SHADOW_ABBREVIATIONS.has(lower)) return false;
+    if (lower === "etc") {
+      let next = index + 1;
+      while (next < clean.length && /\s/.test(clean[next])) next += 1;
+      return !(next < clean.length && /[A-Z0-9"“'‘(\[]/.test(clean[next]));
+    }
+    return true;
+  };
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    if (!/[.!?]/.test(ch)) continue;
+    if (ch === "." && isAbbreviationPeriod(i)) continue;
+    let runEnd = i;
+    while (runEnd < clean.length && /[.!?]/.test(clean[runEnd])) runEnd += 1;
+    let end = runEnd;
+    while (end < clean.length && /["'”’»)\]}»]/.test(clean[end])) end += 1;
+    if (end < clean.length && !/\s/.test(clean[end])) {
+      i = runEnd - 1;
+      continue;
+    }
+    let next = end;
+    while (next < clean.length && /\s/.test(clean[next])) next += 1;
+    if (next < clean.length && !/[A-Z0-9"“'‘(\[]/.test(clean[next])) {
+      i = runEnd - 1;
+      continue;
+    }
+    const piece = clean.slice(start, end).trim();
+    if (piece) out.push(piece);
+    start = end;
+    i = Math.max(i, end - 1);
+  }
+  const tail = clean.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function splitChineseSentences(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const out = [];
+  let buffer = "";
+  for (let i = 0; i < clean.length; i += 1) {
+    buffer += clean[i];
+    if (/[。！？!?]/.test(clean[i])) {
+      while (i + 1 < clean.length && /[”’」』）】》]/.test(clean[i + 1])) {
+        i += 1;
+        buffer += clean[i];
+      }
+      const piece = buffer.trim();
+      if (piece) out.push(piece);
+      buffer = "";
+    }
+  }
+  if (buffer.trim()) out.push(buffer.trim());
+  return out;
+}
+
+function shadowArticleSentences(article) {
+  const paragraphs = article?.passage?.paragraphs || [];
+  const items = [];
+  paragraphs.forEach((para, paragraphIndex) => {
+    const english = splitEnglishSentences(para.english || "");
+    if (!english.length) return;
+    const chinese = splitChineseSentences(para.chinese || "");
+    const aligned = chinese.length === english.length;
+    english.forEach((sentence, sentenceIndex) => {
+      items.push({
+        english: sentence,
+        chinese: aligned ? chinese[sentenceIndex] : sentenceIndex === 0 ? para.chinese || "" : "",
+        paragraphIndex,
+      });
+    });
+  });
+  return items;
+}
+
+function readShadowDone(lessonId) {
+  try {
+    const all = JSON.parse(localStorage.getItem(SHADOW_DONE_KEY) || "{}");
+    const list = all && typeof all === "object" && Array.isArray(all[lessonId]) ? all[lessonId] : [];
+    return new Set(list.map(Number).filter((index) => Number.isInteger(index) && index >= 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function writeShadowDone(lessonId, doneSet) {
+  let all = {};
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SHADOW_DONE_KEY) || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) all = parsed;
+  } catch {
+    all = {};
+  }
+  all[lessonId] = Array.from(doneSet).sort((a, b) => a - b);
+  try {
+    localStorage.setItem(SHADOW_DONE_KEY, JSON.stringify(all));
+  } catch {
+    /* the page still works when storage is unavailable */
+  }
+}
+
+function shadowDoneCount(doneSet, total) {
+  let count = 0;
+  doneSet.forEach((index) => {
+    if (index >= 0 && index < total) count += 1;
+  });
+  return count;
+}
+
+function shadowRecorderSupport() {
+  const hasMedia = navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function";
+  const hasRecorder = typeof window.MediaRecorder !== "undefined";
+  if (hasMedia && hasRecorder) return "";
+  if (!hasMedia && location.protocol === "http:" && !/^(localhost|127\.|\[::1\])$/i.test(location.hostname)) {
+    return "当前地址不是安全连接，浏览器不允许使用麦克风。仍可听原音跟读。";
+  }
+  return "这台设备或浏览器不支持录音（需要麦克风和 MediaRecorder）。仍可听原音跟读。";
+}
+
+function shadowMicMessage() {
+  return shadowMedia.micError || shadowRecorderSupport();
+}
+
+function shadowNoteText() {
+  const warning = shadowMicMessage();
+  if (warning) return warning;
+  if (shadowMedia.notice) return shadowMedia.notice;
+  return "录音只保存在当前页面的内存里，不会上传。";
+}
+
+function shadowNoteIsWarning() {
+  return Boolean(shadowMicMessage() || shadowMedia.notice);
+}
+
+function paintShadowNotes() {
+  document.querySelectorAll(".shadow-mic-note").forEach((note) => {
+    note.textContent = shadowNoteText();
+    note.classList.toggle("is-warning", shadowNoteIsWarning());
+  });
+}
+
+function shadowMicErrorText(error) {
+  const name = error && error.name ? error.name : "";
+  if (["NotAllowedError", "PermissionDeniedError", "SecurityError"].includes(name)) {
+    return "浏览器没有允许使用麦克风。仍可听原音跟读；要录音请在地址栏或系统设置里允许麦克风。";
+  }
+  if (["NotFoundError", "DevicesNotFoundError"].includes(name)) {
+    return "没有找到可用的麦克风。仍可听原音跟读。";
+  }
+  if (["NotReadableError", "TrackStartError"].includes(name)) {
+    return "麦克风正被别的程序占用。仍可听原音跟读。";
+  }
+  if (name === "OverconstrainedError") return "没有符合条件的麦克风。仍可听原音跟读。";
+  return "没能打开麦克风。仍可听原音跟读。";
+}
+
+function setShadowMicError(message) {
+  shadowMedia.micError = message;
+  shadowMedia.notice = "";
+  paintShadowNotes();
+  document.querySelectorAll(".shadow-rec").forEach((button) => {
+    const row = button.closest(".shadow-row");
+    if (row && row.classList.contains("is-recording")) return;
+    button.disabled = true;
+    button.title = message;
+    button.setAttribute("aria-label", `录音不可用：${message}`);
+  });
+}
+
+function setShadowNotice(message) {
+  shadowMedia.notice = message;
+  paintShadowNotes();
+}
+
+function shadowMimeType() {
+  if (typeof window.MediaRecorder === "undefined" || typeof window.MediaRecorder.isTypeSupported !== "function") return "";
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+  return candidates.find((type) => window.MediaRecorder.isTypeSupported(type)) || "";
+}
+
+function paintShadowRowIdle(row, options = {}) {
+  if (!row) return;
+  row.classList.remove("is-recording");
+  const record = row.querySelector(".shadow-rec");
+  const support = shadowMicMessage();
+  if (record) {
+    record.classList.remove("is-recording");
+    record.textContent = "● 录音";
+    record.title = support || "用麦克风录下这一句，只在本页内存回放";
+    record.setAttribute("aria-label", support ? `录音不可用：${support}` : "录音：录下这一句");
+    record.disabled = Boolean(support);
+  }
+  const mine = row.querySelector(".shadow-mine");
+  if (mine) {
+    const index = Number(row.dataset.shadowIndex);
+    const hasMine = options.hasMine !== undefined ? options.hasMine : shadowMedia.urls.has(index);
+    mine.disabled = !hasMine;
+    mine.classList.remove("is-playing");
+    mine.setAttribute("aria-label", hasMine ? "我的：播放我的录音" : "我的：还没有录音");
+    mine.title = hasMine ? "播放刚才的录音（只在本页内存，不上传）" : "录完这一句后可回放";
+  }
+}
+
+function stopShadowMedia() {
+  shadowMedia.recordRequest += 1;
+  const current = shadowMedia.recording;
+  shadowMedia.recording = null;
+  if (current) {
+    current.cancelled = true;
+    current.finished = true;
+    try {
+      if (current.recorder && current.recorder.state !== "inactive") current.recorder.stop();
+    } catch { /* already stopped */ }
+    try {
+      current.stream && current.stream.getTracks().forEach((track) => track.stop());
+    } catch { /* already stopped */ }
+    if (current.row && current.row.isConnected) paintShadowRowIdle(current.row);
+  }
+  if (shadowMedia.player) {
+    try { shadowMedia.player.pause(); } catch { /* already stopped */ }
+    try { shadowMedia.player.currentTime = 0; } catch { /* already stopped */ }
+  }
+  shadowMedia.player = null;
+  shadowMedia.urls.forEach((url) => {
+    try { URL.revokeObjectURL(url); } catch { /* already revoked */ }
+  });
+  shadowMedia.urls.clear();
+}
+
+function stopShadowRecordingFor(index, row) {
+  const recording = shadowMedia.recording;
+  if (!recording || recording.index !== index) {
+    if (row) paintShadowRowIdle(row);
+    return;
+  }
+  if (recording.finished) return;
+  recording.finished = true;
+  if (row) {
+    row.classList.remove("is-recording");
+    const record = row.querySelector(".shadow-rec");
+    if (record) {
+      record.classList.remove("is-recording");
+      record.disabled = true;
+      record.textContent = "… 保存";
+      record.setAttribute("aria-label", "正在保存录音");
+    }
+  }
+  try {
+    if (recording.recorder && recording.recorder.state !== "inactive") recording.recorder.stop();
+  } catch { /* already stopped */ }
+  try {
+    recording.stream && recording.stream.getTracks().forEach((track) => track.stop());
+  } catch { /* already stopped */ }
+}
+
+async function startShadowRecording({ index, row, record }) {
+  const support = shadowMicMessage();
+  if (support) {
+    if (!shadowMedia.micError) setShadowMicError(shadowRecorderSupport());
+    return;
+  }
+  if (shadowMedia.recording) {
+    const previous = shadowMedia.recording;
+    shadowMedia.recording = null;
+    previous.cancelled = true;
+    previous.finished = true;
+    try {
+      if (previous.recorder && previous.recorder.state !== "inactive") previous.recorder.stop();
+    } catch { /* already stopped */ }
+    try {
+      previous.stream && previous.stream.getTracks().forEach((track) => track.stop());
+    } catch { /* already stopped */ }
+    if (previous.row && previous.row.isConnected) paintShadowRowIdle(previous.row);
+  }
+  shadowMedia.notice = "";
+  paintShadowNotes();
+  const request = ++shadowMedia.recordRequest;
+  record.disabled = true;
+  record.textContent = "… 打开麦克风";
+  record.setAttribute("aria-label", "正在打开麦克风");
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    if (request !== shadowMedia.recordRequest) return;
+    if (row && row.isConnected) paintShadowRowIdle(row);
+    setShadowMicError(shadowMicErrorText(error));
+    return;
+  }
+  if (request !== shadowMedia.recordRequest || !row.isConnected) {
+    stream.getTracks().forEach((track) => track.stop());
+    return;
+  }
+  const mime = shadowMimeType();
+  let recorder;
+  try {
+    recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+  } catch {
+    try {
+      recorder = new MediaRecorder(stream);
+    } catch {
+      stream.getTracks().forEach((track) => track.stop());
+      paintShadowRowIdle(row);
+      setShadowMicError("这个浏览器无法开始录音。仍可听原音跟读。");
+      return;
+    }
+  }
+  const recording = {
+    index,
+    row,
+    stream,
+    recorder,
+    chunks: [],
+    cancelled: false,
+    finished: false,
+  };
+  shadowMedia.recording = recording;
+  recorder.ondataavailable = (event) => {
+    if (event.data && event.data.size > 0) recording.chunks.push(event.data);
+  };
+  recorder.onerror = () => {
+    if (recording.cancelled) return;
+    recording.cancelled = true;
+    recording.finished = true;
+    if (shadowMedia.recording === recording) shadowMedia.recording = null;
+    try { stream.getTracks().forEach((track) => track.stop()); } catch { /* already stopped */ }
+    if (row.isConnected) paintShadowRowIdle(row);
+    setShadowNotice("录音中断了。可以再点录音试一次，或继续听原音跟读。");
+  };
+  recorder.onstop = () => {
+    try { stream.getTracks().forEach((track) => track.stop()); } catch { /* already stopped */ }
+    if (shadowMedia.recording === recording) shadowMedia.recording = null;
+    if (recording.cancelled) {
+      if (row.isConnected) paintShadowRowIdle(row);
+      return;
+    }
+    const type = recorder.mimeType || (recording.chunks[0] && recording.chunks[0].type) || "audio/webm";
+    const blob = new Blob(recording.chunks, { type });
+    if (!blob.size) {
+      if (row.isConnected) paintShadowRowIdle(row);
+      setShadowNotice("这段录音是空的。请再录一次。");
+      return;
+    }
+    const previousUrl = shadowMedia.urls.get(index);
+    if (previousUrl) {
+      try { URL.revokeObjectURL(previousUrl); } catch { /* already revoked */ }
+    }
+    const url = URL.createObjectURL(blob);
+    shadowMedia.urls.set(index, url);
+    if (row.isConnected) paintShadowRowIdle(row, { hasMine: true });
+  };
+  try {
+    recorder.start();
+  } catch {
+    shadowMedia.recording = null;
+    stream.getTracks().forEach((track) => track.stop());
+    paintShadowRowIdle(row);
+    setShadowMicError("这个浏览器无法开始录音。仍可听原音跟读。");
+    return;
+  }
+  row.classList.add("is-recording");
+  record.disabled = false;
+  record.classList.add("is-recording");
+  record.textContent = "■ 停止";
+  record.setAttribute("aria-label", "停止录音");
+  record.title = "停止录音并保存到本页内存回放";
+}
+
+function playShadowMine(index, row, button) {
+  const url = shadowMedia.urls.get(index);
+  if (!url) return;
+  if (shadowMedia.player) {
+    try { shadowMedia.player.pause(); } catch { /* already stopped */ }
+    try { shadowMedia.player.currentTime = 0; } catch { /* already stopped */ }
+    shadowMedia.player = null;
+  }
+  document.querySelectorAll(".shadow-mine.is-playing").forEach((item) => item.classList.remove("is-playing"));
+  const audio = new Audio(url);
+  shadowMedia.player = audio;
+  button.classList.add("is-playing");
+  const finish = () => {
+    if (shadowMedia.player === audio) shadowMedia.player = null;
+    button.classList.remove("is-playing");
+  };
+  audio.addEventListener("ended", finish);
+  audio.addEventListener("error", () => {
+    finish();
+    setShadowNotice("这段录音在这台设备上放不出来。可以再录一次。");
+  });
+  const promise = audio.play();
+  if (promise && typeof promise.catch === "function") {
+    promise.catch(() => finish());
+  }
+}
+
+function shadowRateButton(rate, label) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "shadow-rate-btn";
+  button.textContent = label;
+  button.dataset.shadowRate = String(rate);
+  button.setAttribute("aria-pressed", String(Math.abs(shadowRate - rate) < 0.001));
+  button.setAttribute("aria-label", `朗读语速：${label}`);
+  button.addEventListener("click", () => {
+    shadowRate = rate;
+    document.querySelectorAll(".shadow-rate-btn").forEach((item) => {
+      item.setAttribute("aria-pressed", String(Math.abs(Number(item.dataset.shadowRate) - shadowRate) < 0.001));
+    });
+  });
+  return button;
+}
+
+function shadowRateGroup() {
+  const group = document.createElement("div");
+  group.className = "shadow-rate";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "朗读语速");
+  group.append(
+    shadowRateButton(SHADOW_SLOW_RATE, "慢速"),
+    shadowRateButton(SHADOW_NORMAL_RATE, "正常")
+  );
+  return group;
+}
+
+function shadowProgressText(doneSet, total) {
+  return `已跟读 ${shadowDoneCount(doneSet, total)} / ${total}`;
+}
+
+function shadowMicNote() {
+  const note = document.createElement("p");
+  note.className = "audio-tag shadow-mic-note";
+  note.setAttribute("role", "status");
+  note.setAttribute("aria-live", "polite");
+  note.textContent = shadowNoteText();
+  note.classList.toggle("is-warning", shadowNoteIsWarning());
+  return note;
+}
+
+function shadowToggleButton() {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "shadow-toggle" + (state.shadowOn ? " is-on" : "");
+  button.textContent = "跟读";
+  button.setAttribute("aria-pressed", String(Boolean(state.shadowOn)));
+  button.setAttribute("aria-label", "跟读");
+  button.title = state.shadowOn ? "关闭跟读" : "打开跟读";
+  button.addEventListener("click", () => {
+    state.shadowOn = !state.shadowOn;
+    if (!state.shadowOn) stopShadowMedia();
+    render();
+  });
+  return button;
+}
+
+function shadowRowElement({
+  index,
+  sentence,
+  chinese,
+  lessonId,
+  doneSet,
+  doneTarget,
+  progressEl,
+  total,
+  showSentence,
+}) {
+  const row = document.createElement("div");
+  row.className = "shadow-row";
+  row.dataset.shadowIndex = String(index);
+  if (showSentence) {
+    const body = document.createElement("div");
+    body.className = "shadow-sentence";
+    const en = document.createElement("p");
+    en.className = "english shadow-sentence-en";
+    en.textContent = sentence;
+    body.append(en);
+    if (chinese) {
+      const zh = document.createElement("p");
+      zh.className = "zh shadow-zh can-hide";
+      zh.textContent = chinese;
+      body.append(zh);
+    }
+    row.append(body);
+  }
+  const controls = document.createElement("div");
+  controls.className = "shadow-controls";
+
+  const original = document.createElement("button");
+  original.type = "button";
+  original.className = "shadow-btn shadow-orig";
+  original.textContent = "▶ 原音";
+  if (canSpeak()) {
+    original.setAttribute("aria-label", `原音：用系统语音朗读这一句，${sentence}`);
+    original.title = "用这台设备的系统语音朗读这一句，不是录音";
+    original.addEventListener("click", () => speak(sentence, shadowRate));
+  } else {
+    original.disabled = true;
+    original.setAttribute("aria-label", "原音：这台设备不能朗读");
+    original.title = "这台设备没有系统朗读。英文仍可以看、可以练。";
+  }
+
+  const record = document.createElement("button");
+  record.type = "button";
+  record.className = "shadow-btn shadow-rec";
+  record.textContent = "● 录音";
+  const support = shadowMicMessage();
+  if (support) {
+    record.disabled = true;
+    record.title = support;
+    record.setAttribute("aria-label", `录音不可用：${support}`);
+  } else {
+    record.title = "用麦克风录下这一句，只在本页内存回放";
+    record.setAttribute("aria-label", "录音：录下这一句");
+  }
+  record.addEventListener("click", () => {
+    if (record.classList.contains("is-recording") || (shadowMedia.recording && shadowMedia.recording.index === index)) {
+      stopShadowRecordingFor(index, row);
+    } else {
+      startShadowRecording({ index, row, record }).catch(() => {});
+    }
+  });
+
+  const mine = document.createElement("button");
+  mine.type = "button";
+  mine.className = "shadow-btn shadow-mine";
+  mine.textContent = "▶ 我的";
+  mine.disabled = true;
+  mine.setAttribute("aria-label", "我的：还没有录音");
+  mine.title = "录完这一句后可回放";
+  mine.addEventListener("click", () => playShadowMine(index, row, mine));
+
+  const done = document.createElement("button");
+  done.type = "button";
+  done.className = "shadow-btn shadow-done";
+  const check = document.createElement("span");
+  check.className = "shadow-check";
+  check.setAttribute("aria-hidden", "true");
+  check.textContent = "✓";
+  done.append(check, document.createTextNode(" 过"));
+  const applyDone = () => {
+    const isDone = doneSet.has(index);
+    row.classList.toggle("is-done", isDone);
+    if (doneTarget) doneTarget.classList.toggle("is-shadow-done", isDone);
+    done.classList.toggle("is-done", isDone);
+    done.setAttribute("aria-pressed", String(isDone));
+    done.setAttribute("aria-label", isDone ? "过：取消这一句的已跟读标记" : "过：标记这一句为已跟读");
+    done.title = isDone ? "已跟读，再点一次取消" : "标记这一句为已跟读";
+    if (progressEl) progressEl.textContent = shadowProgressText(doneSet, total);
+  };
+  applyDone();
+  done.addEventListener("click", () => {
+    if (doneSet.has(index)) doneSet.delete(index);
+    else doneSet.add(index);
+    writeShadowDone(lessonId, doneSet);
+    applyDone();
+  });
+
+  controls.append(original, record, mine, done);
+  row.append(controls);
+  return row;
+}
+
+function shadowBarElement(toggle) {
+  const bar = document.createElement("div");
+  bar.className = "shadow-bar";
+  bar.append(toggle);
+  return bar;
 }
 
 let gloss = null;
@@ -1057,27 +1721,32 @@ function markButton(text, mark) {
   return button;
 }
 
-function appendWordTokens(parent, text) {
+function wordButton(surface) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "word-token";
+  button.textContent = surface;
+  button.setAttribute("aria-expanded", "false");
+  button.setAttribute("aria-haspopup", "dialog");
+  button.setAttribute("aria-label", `单词 ${surface}`);
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openPlainWord(button, surface);
+  });
+  return button;
+}
+
+function plainTextPieces(text) {
+  const pieces = [];
   const pattern = /[A-Za-z]+(?:['’-][A-Za-z]+)*/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
-    if (match.index > last) parent.append(text.slice(last, match.index));
-    const surface = match[0];
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "word-token";
-    button.textContent = surface;
-    button.setAttribute("aria-expanded", "false");
-    button.setAttribute("aria-haspopup", "dialog");
-    button.setAttribute("aria-label", `单词 ${surface}`);
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openPlainWord(button, surface);
-    });
-    parent.append(button);
-    last = match.index + surface.length;
+    if (match.index > last) pieces.push({ type: "text", text: text.slice(last, match.index) });
+    pieces.push({ type: "word", text: match[0] });
+    last = match.index + match[0].length;
   }
-  if (last < text.length) parent.append(text.slice(last));
+  if (last < text.length) pieces.push({ type: "text", text: text.slice(last) });
+  return pieces;
 }
 
 async function openPlainWord(button, surface) {
@@ -1097,14 +1766,45 @@ async function openPlainWord(button, surface) {
 function renderAnnotated(english, marks, className) {
   const line = document.createElement("p");
   line.className = className || "english";
+  const pieces = [];
   const list = usableMarks(english, marks);
   let cursor = 0;
   list.forEach((mark) => {
-    if (mark.start > cursor) appendWordTokens(line, english.slice(cursor, mark.start));
-    line.append(markButton(english.slice(mark.start, mark.end), mark));
+    if (mark.start > cursor) pieces.push(...plainTextPieces(english.slice(cursor, mark.start)));
+    pieces.push({ type: "mark", text: english.slice(mark.start, mark.end), mark });
     cursor = mark.end;
   });
-  if (cursor < english.length) appendWordTokens(line, english.slice(cursor));
+  if (cursor < english.length) pieces.push(...plainTextPieces(english.slice(cursor)));
+
+  let cluster = [];
+  const flushCluster = () => {
+    if (!cluster.length) return;
+    const unit = document.createElement("span");
+    unit.className = "word-unit";
+    unit.append(...cluster);
+    line.append(unit);
+    cluster = [];
+  };
+  pieces.forEach((piece) => {
+    if (piece.type === "word") {
+      cluster.push(wordButton(piece.text));
+      return;
+    }
+    if (piece.type === "mark") {
+      cluster.push(markButton(piece.text, piece.mark));
+      return;
+    }
+    piece.text.split(/(\s+)/).forEach((chunk) => {
+      if (!chunk) return;
+      if (/^\s+$/.test(chunk)) {
+        flushCluster();
+        line.append(chunk);
+      } else {
+        cluster.push(document.createTextNode(chunk));
+      }
+    });
+  });
+  flushCluster();
   return line;
 }
 
@@ -1208,14 +1908,34 @@ function todayDoneCount(queue) {
   return (queue || []).filter((item) => item.status === "done").length;
 }
 
-const LESSON_TONES = ["blue", "mint", "orange", "pink", "violet", "sky"];
+function lessonStatusNode(lessonNo, status) {
+  const node = document.createElement("span");
+  node.className = `today-index-no is-${status || "unread"}`;
+  node.setAttribute("aria-hidden", "true");
+  if (status === "done") node.append(heroIcon("check"));
+  else node.textContent = String(lessonNo).padStart(2, "0");
+  return node;
+}
 
-function lessonTone(lessonNo) {
-  const value = Number(lessonNo);
-  const index = Number.isFinite(value) && value > 0
-    ? (Math.floor(value) - 1) % LESSON_TONES.length
-    : 0;
-  return `tone-${LESSON_TONES[index]}`;
+function lessonStatusTag(status) {
+  if (status === "done") {
+    const tag = document.createElement("span");
+    tag.className = "today-index-status is-done";
+    tag.setAttribute("aria-hidden", "true");
+    tag.append(heroIcon("check"));
+    return tag;
+  }
+  if (status === "current") {
+    const tag = document.createElement("span");
+    tag.className = "today-index-status is-current";
+    tag.textContent = "正在读";
+    return tag;
+  }
+  return null;
+}
+
+function lessonStatusText(status) {
+  return status === "done" ? "已读完" : status === "current" ? "正在读" : "未开始";
 }
 
 const HERO_ICON_PATHS = {
@@ -1314,13 +2034,12 @@ function renderToday() {
   const cover = document.createElement("div");
   cover.className = "today-cover";
   const mark = document.createElement("div");
-  mark.className = "today-mark";
-  const markIcon = heroIcon("calendar");
-  markIcon.classList.add("today-mark-icon");
+  mark.className = "today-mark is-current";
+  mark.setAttribute("aria-hidden", "true");
   const markNo = document.createElement("span");
   markNo.className = "today-mark-no";
   markNo.textContent = String(shownNo).padStart(2, "0");
-  mark.append(markIcon, markNo);
+  mark.append(markNo);
   const body = document.createElement("div");
   body.className = "today-cover-body";
   const meta = document.createElement("div");
@@ -1458,9 +2177,16 @@ function renderTodayShelf(queue) {
   groups.forEach((group) => {
     const block = document.createElement("div");
     block.className = "shelf-group";
+    const groupHead = document.createElement("div");
+    groupHead.className = "shelf-group-head";
     const label = document.createElement("p");
     label.className = "shelf-label";
     label.textContent = group.title;
+    const groupDone = group.items.filter((item) => item.status === "done").length;
+    const groupCount = document.createElement("span");
+    groupCount.className = "shelf-count";
+    groupCount.textContent = `${groupDone}/${group.items.length}`;
+    groupHead.append(label, groupCount);
     const list = document.createElement("ul");
     list.className = "today-index";
     group.items.forEach((item) => {
@@ -1468,11 +2194,8 @@ function renderTodayShelf(queue) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "today-lesson-btn is-" + item.status;
-      btn.setAttribute("aria-label", `${item.lesson_no}. ${item.title_zh}，${item.label || "可读"}`);
-      const no = document.createElement("span");
-      no.className = "today-index-no " + lessonTone(item.lesson_no);
-      no.setAttribute("aria-hidden", "true");
-      no.textContent = String(item.lesson_no).padStart(2, "0");
+      btn.setAttribute("aria-label", `${item.lesson_no}. ${item.title_zh}，${lessonStatusText(item.status)}`);
+      const no = lessonStatusNode(item.lesson_no, item.status);
       const copy = document.createElement("span");
       copy.className = "today-index-copy";
       const name = document.createElement("p");
@@ -1484,15 +2207,14 @@ function renderTodayShelf(queue) {
       subtitle.className = "today-index-subtitle";
       subtitle.textContent = item.title_zh;
       copy.append(subtitle);
-      const status = document.createElement("span");
-      status.className = "today-index-status";
-      status.textContent = item.status === "current" ? "正在读" : item.status === "done" ? "已读完" : "未开始";
-      btn.append(no, copy, status);
+      const status = lessonStatusTag(item.status);
+      if (status) btn.append(no, copy, status);
+      else btn.append(no, copy);
       btn.addEventListener("click", () => go("reading", item.id));
       row.append(btn);
       list.append(row);
     });
-    block.append(label, list);
+    block.append(groupHead, list);
     shelf.append(block);
   });
   return shelf;
@@ -1853,9 +2575,44 @@ function renderRecap() {
   return panel;
 }
 
+function vocabItemKey(item) {
+  return String(item?.headword_id || item?.id || item?.english || "");
+}
+
+function normalizeRecallAnswer(text) {
+  return String(text || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase()
+    .replace(/[.!?。！？…]+$/u, "")
+    .trim();
+}
+
+function recallKindLabel(item) {
+  if (item?.pos) return String(item.pos);
+  if (item?.kind === "grammar") return "语法";
+  if (item?.kind === "phrase") return "短语";
+  return "单词";
+}
+
 function renderVocab() {
   const root = document.createDocumentFragment();
   const items = state.vocabQueue || [];
+  if (state.recallCard) {
+    const feedback = state.recallCard;
+    const card = renderVocabRecallCard(feedback.item, feedback.index, feedback.total, feedback);
+    root.append(cardDeck(card, feedback.index, feedback.total, async next => {
+      if (state.recallCard?.saving) return;
+      state.recallCard = null;
+      state.recallDraft = "";
+      state.recallDraftKey = "";
+      const queue = state.vocabQueue || [];
+      state.vocabIndex = queue.length ? Math.min(Math.max(0, next), queue.length - 1) : 0;
+      state.flipped = false;
+      render();
+    }, "生词", { onlyPrev: true }));
+    return root;
+  }
   if (!items.length) {
     root.append(banner("empty", "这些词都标过会了。到期漏出时会再出现。"));
     return root;
@@ -1863,12 +2620,17 @@ function renderVocab() {
   const index = Math.min(Math.max(0, state.vocabIndex || 0), items.length - 1);
   state.vocabIndex = index;
   const item = items[index];
-  const card = renderTeachCard(item, index, items.length);
+  const isRecall = item.status === "due";
+  const card = isRecall ? renderVocabRecallCard(item, index, items.length, null) : renderTeachCard(item, index, items.length);
   root.append(cardDeck(card, index, items.length, async next => {
+    if (state.recallCard?.saving) return;
+    state.recallCard = null;
+    state.recallDraft = "";
+    state.recallDraftKey = "";
     state.vocabIndex = next;
     state.flipped = false;
     render();
-  }, "生词"));
+  }, "生词", isRecall ? { onlyPrev: true } : {}));
   return root;
 }
 
@@ -1880,9 +2642,76 @@ async function markQueueItem(item, result) {
     });
     state.flipped = false;
     await loadCore();
+    return true;
   } catch (error) {
     setError(error.message);
+    return false;
   }
+}
+
+async function submitVocabRecall(item, rawAnswer, index, total) {
+  const key = vocabItemKey(item);
+  if (state.recallCard && state.recallCard.key === key) return;
+  const answer = String(rawAnswer || "").trim();
+  const normalized = normalizeRecallAnswer(answer);
+  if (!normalized) {
+    const input = view.querySelector(".recall-input");
+    if (input) {
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+    }
+    return;
+  }
+  const correct = normalized === normalizeRecallAnswer(item.english);
+  state.recallCard = {
+    key,
+    item,
+    answer,
+    correct,
+    marked: false,
+    saving: true,
+    index,
+    total,
+  };
+  state.recallDraft = "";
+  state.recallDraftKey = "";
+  render();
+  const ok = await markQueueItem(item, correct ? "known" : "unknown");
+  if (state.recallCard && state.recallCard.key === key) {
+    state.recallCard.saving = false;
+    state.recallCard.marked = ok;
+    render();
+  }
+}
+
+async function advanceVocabRecall() {
+  const feedback = state.recallCard;
+  if (!feedback || feedback.saving) return;
+  const key = feedback.key;
+  if (!feedback.marked) {
+    feedback.saving = true;
+    render();
+    const ok = await markQueueItem(feedback.item, feedback.correct ? "known" : "unknown");
+    if (!state.recallCard || state.recallCard.key !== key) return;
+    feedback.saving = false;
+    feedback.marked = ok;
+    if (!ok) {
+      render();
+      return;
+    }
+  }
+  if (!state.recallCard || state.recallCard.key !== key) return;
+  const items = state.vocabQueue || [];
+  const currentIndex = Math.min(Math.max(0, state.vocabIndex || 0), Math.max(0, items.length - 1));
+  const itemIndex = items.findIndex(item => vocabItemKey(item) === key);
+  let nextIndex = currentIndex;
+  if (itemIndex === currentIndex) nextIndex = currentIndex + 1;
+  state.recallCard = null;
+  state.recallDraft = "";
+  state.recallDraftKey = "";
+  state.flipped = false;
+  state.vocabIndex = items.length ? Math.min(Math.max(0, nextIndex), items.length - 1) : 0;
+  render();
 }
 
 function vocabDots(index, total) {
@@ -1905,7 +2734,7 @@ async function showVocabCard(index, phase) {
 
 let recallPreview = null;
 
-function cardDeck(card, index, total, changePage, label) {
+function cardDeck(card, index, total, changePage, label, options = {}) {
   const deck = document.createElement("section");
   deck.className = "study-deck";
   deck.tabIndex = 0;
@@ -1914,6 +2743,7 @@ function cardDeck(card, index, total, changePage, label) {
   let busy = false;
   async function move(delta) {
     if (busy || index + delta < 0 || index + delta >= total) return;
+    if (options.onlyPrev && !card.querySelector("[data-deck-next]") && delta > 0) return;
     busy = true;
     const keepFocus = deck.contains(document.activeElement);
     try {
@@ -1929,17 +2759,23 @@ function cardDeck(card, index, total, changePage, label) {
       busy = false;
     }
   }
-  for (const delta of [-1, 1]) {
+  const nextControl = card.querySelector("[data-deck-next]");
+  const controlsNext = Boolean(nextControl || options.onlyPrev);
+  for (const delta of controlsNext ? [-1] : [-1, 1]) {
     const arrow = document.createElement("button");
     arrow.type = "button";
     arrow.className = "deck-arrow " + (delta < 0 ? "prev" : "next");
-    arrow.setAttribute("aria-label", delta < 0 ? "上一页" : "下一页");
-    arrow.textContent = delta < 0 ? "‹" : "›";
+    if (controlsNext && delta < 0) {
+      arrow.setAttribute("aria-label", "上一个");
+      arrow.textContent = "‹ 上一个";
+    } else {
+      arrow.setAttribute("aria-label", delta < 0 ? "上一页" : "下一页");
+      arrow.textContent = delta < 0 ? "‹" : "›";
+    }
     arrow.disabled = index + delta < 0 || index + delta >= total;
     arrow.onclick = () => move(delta);
     deck.append(arrow);
   }
-  const nextControl = card.querySelector("[data-deck-next]");
   if (nextControl) {
     nextControl.disabled = index + 1 >= total;
     nextControl.addEventListener("click", (event) => {
@@ -1949,6 +2785,7 @@ function cardDeck(card, index, total, changePage, label) {
   }
   deck.onkeydown = event => {
     if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.altKey || event.ctrlKey || event.shiftKey) return;
+    if (options.onlyPrev && event.key === "ArrowRight" && !card.querySelector("[data-deck-next]")) return;
     event.preventDefault();
     move(event.key === "ArrowRight" ? 1 : -1);
   };
@@ -2337,6 +3174,123 @@ function renderGrammarMore(item, autoExplain) {
   return box;
 }
 
+function renderVocabRecallCard(item, index, total, feedback) {
+  const card = document.createElement("section");
+  card.className = "card vocab-card teach-card recall-spell-card"
+    + (feedback ? (feedback.correct ? " is-correct" : " is-wrong") : "");
+  const face = document.createElement("div");
+  face.className = "vocab-face recall-face";
+  if (!feedback) {
+    const hint = document.createElement("p");
+    hint.className = "kicker recall-kind";
+    hint.textContent = `${recallKindLabel(item)} · 看中文拼英文`;
+    const meaning = document.createElement("p");
+    meaning.className = "teach-meaning recall-meaning";
+    meaning.textContent = item.chinese;
+    face.append(hint, meaning);
+    if (item.example_zh) {
+      const zh = document.createElement("p");
+      zh.className = "zh recall-example-zh";
+      zh.textContent = item.example_zh;
+      face.append(zh);
+    }
+    const actions = document.createElement("div");
+    actions.className = "vocab-actions";
+    const form = document.createElement("form");
+    form.className = "recall-form";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "recall-input";
+    input.name = "recall-answer";
+    input.placeholder = item.kind === "phrase" || item.kind === "grammar" ? "输入完整英文" : "输入英文";
+    input.autocomplete = "off";
+    input.autocapitalize = "off";
+    input.spellcheck = false;
+    input.setAttribute("aria-label", "拼写英文");
+    const key = vocabItemKey(item);
+    if (state.recallDraftKey === key) input.value = state.recallDraft || "";
+    input.addEventListener("input", () => {
+      state.recallDraftKey = key;
+      state.recallDraft = input.value;
+      input.removeAttribute("aria-invalid");
+    });
+    const check = document.createElement("button");
+    check.type = "submit";
+    check.className = "primary recall-check-btn";
+    check.textContent = "检查";
+    form.append(input, check);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submitVocabRecall(item, input.value, index, total).catch(error => setError(error.message));
+    });
+    actions.append(form);
+    card.append(vocabHead("回忆", index, total), face, actions);
+    return card;
+  }
+  const verdict = document.createElement("p");
+  verdict.className = "recall-verdict " + (feedback.correct ? "is-correct" : "is-wrong");
+  verdict.setAttribute("role", "status");
+  const mark = document.createElement("span");
+  mark.className = "recall-verdict-mark";
+  mark.setAttribute("aria-hidden", "true");
+  mark.textContent = feedback.correct ? "✓" : "×";
+  const verdictText = document.createElement("span");
+  verdictText.textContent = feedback.correct ? "拼对了" : "再记一下";
+  verdict.append(mark, verdictText);
+  const wordLine = document.createElement("div");
+  wordLine.className = "teach-word-line recall-answer-line";
+  const english = document.createElement("p");
+  english.className = "english vocab-word recall-answer-word";
+  english.textContent = item.english;
+  const speak = speakButton(item.english);
+  speak.setAttribute("aria-label", `朗读 ${item.english}`);
+  wordLine.append(english, speak);
+  face.append(verdict, wordLine);
+  if (item.phonetic) {
+    const ipa = document.createElement("p");
+    ipa.className = "teach-ipa";
+    ipa.textContent = item.phonetic;
+    face.append(ipa);
+  }
+  if (!feedback.correct && feedback.answer) {
+    const yours = document.createElement("p");
+    yours.className = "recall-yours";
+    yours.textContent = `你写的是：${feedback.answer}`;
+    face.append(yours);
+  }
+  if (item.example_en) {
+    const example = document.createElement("div");
+    example.className = "teach-block";
+    const title = document.createElement("p");
+    title.className = "kicker";
+    title.textContent = "例句";
+    const en = document.createElement("p");
+    en.className = "teach-example";
+    fillExample(en, item.example_en, [item.english], item.kind);
+    example.append(title, en);
+    if (item.example_zh) {
+      const zh = document.createElement("p");
+      zh.className = "zh can-hide";
+      zh.textContent = item.example_zh;
+      example.append(zh);
+    }
+    face.append(example);
+  }
+  const actions = document.createElement("div");
+  actions.className = "vocab-actions";
+  const next = document.createElement("button");
+  next.type = "button";
+  next.className = "primary vocab-recall-next";
+  next.textContent = "下一个";
+  next.disabled = Boolean(feedback.saving);
+  next.addEventListener("click", () => {
+    advanceVocabRecall().catch(error => setError(error.message));
+  });
+  actions.append(next);
+  card.append(vocabHead("回忆", index, total), face, actions);
+  return card;
+}
+
 function renderTeachCard(item, index, total) {
   const card = document.createElement("section");
   card.className = "card vocab-card teach-card";
@@ -2537,10 +3491,11 @@ function groupLessons(items) {
   const groups = [];
   items.forEach((item, index) => {
     const meta = readingLessonMeta(item.id);
-    const key = meta && titles[meta.month] ? meta.month : 0;
+    const groupTitle = meta?.group_zh || "";
+    const key = groupTitle || (meta && titles[meta.month] ? meta.month : 0);
     let group = groups.find((entry) => entry.key === key);
     if (!group) {
-      group = { key, title: titles[key] || "其他", items: [] };
+      group = { key, title: groupTitle || titles[key] || "其他", items: [] };
       groups.push(group);
     }
     group.items.push({ item, index, meta });
@@ -2548,20 +3503,23 @@ function groupLessons(items) {
   return groups;
 }
 
-function appendShelfGroups(parent, groups, makeCard) {
+function appendShelfGroups(parent, groups, makeCard, options = {}) {
   groups.forEach((group) => {
     const block = document.createElement("div");
     block.className = "shelf-group";
-    if (groups.length > 1) {
-      const label = document.createElement("p");
-      label.className = "shelf-label";
-      label.textContent = group.title;
-      block.append(label);
-    }
+    const groupHead = document.createElement("div");
+    groupHead.className = "shelf-group-head";
+    const label = document.createElement("p");
+    label.className = "shelf-label";
+    label.textContent = group.title;
+    const count = document.createElement("span");
+    count.className = "shelf-count";
+    count.textContent = options.groupCount ? options.groupCount(group) : "";
+    groupHead.append(label, count);
     const list = document.createElement("ul");
     list.className = "today-index";
     group.items.forEach((entry) => list.append(makeCard(entry)));
-    block.append(list);
+    block.append(groupHead, list);
     parent.append(block);
   });
 }
@@ -2581,7 +3539,7 @@ function renderReadingList() {
   title.textContent = "长篇精读";
   const help = document.createElement("p");
   help.className = "audio-tag";
-  help.textContent = "每个单词都能点开。浅蓝虚线是词汇，紫色实线是语法，短句另有划线。标会后不再划出，到期会再漏出来。";
+  help.textContent = "每个单词都能点开。红线是词汇，蓝线是语法，短句是蓝色波浪线。标会后不再划出，到期会再漏出来。";
   intro.append(kicker, title, help);
   const done = items.filter((item) => item.done).length;
   const count = document.createElement("p");
@@ -2596,16 +3554,16 @@ function renderReadingList() {
   }
   appendShelfGroups(shelf, groupLessons(items), ({ item, index, meta }) => {
     const row = document.createElement("li");
-    const status = item.done ? "done" : "unread";
+    const status = item.done ? "done" : meta?.status === "current" ? "current" : "unread";
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "today-lesson-btn is-" + status;
     const no = meta?.lesson_no || index + 1;
-    btn.setAttribute("aria-label", `${no}. ${item.title_zh}，${item.word_count} 词，还剩 ${item.mark_visible} 处划线`);
-    const badge = document.createElement("span");
-    badge.className = "today-index-no " + lessonTone(no);
-    badge.setAttribute("aria-hidden", "true");
-    badge.textContent = String(no).padStart(2, "0");
+    const metaText = item.done
+      ? `${item.word_count} 词 · 已读完`
+      : `${item.word_count} 词 · 还剩 ${item.mark_visible} 处划线`;
+    btn.setAttribute("aria-label", `${no}. ${item.title_zh}，${lessonStatusText(status)}，${metaText}`);
+    const badge = lessonStatusNode(no, status);
     const copy = document.createElement("span");
     copy.className = "today-index-copy";
     const name = document.createElement("p");
@@ -2613,14 +3571,16 @@ function renderReadingList() {
     name.textContent = item.title_zh;
     const metaLine = document.createElement("p");
     metaLine.className = "audio-tag";
-    metaLine.textContent = item.done
-      ? `${item.word_count} 词 · 已读完`
-      : `${item.word_count} 词 · 还剩 ${item.mark_visible} 处划线`;
+    metaLine.textContent = metaText;
     copy.append(name, metaLine);
-    btn.append(badge, copy);
+    const tag = lessonStatusTag(status);
+    if (tag) btn.append(badge, copy, tag);
+    else btn.append(badge, copy);
     btn.addEventListener("click", () => go("reading", item.id));
     row.append(btn);
     return row;
+  }, {
+    groupCount: (group) => `${group.items.filter(({ item }) => item.done).length}/${group.items.length}`,
   });
   root.append(shelf);
   return root;
@@ -2642,8 +3602,12 @@ function renderReadingArticle(article) {
   const layout = document.createElement("div");
   layout.className = "today-cover";
   const mark = document.createElement("p");
-  mark.className = "today-mark";
-  mark.textContent = String(meta?.lesson_no || 1).padStart(2, "0");
+  mark.className = "today-mark is-current";
+  mark.setAttribute("aria-hidden", "true");
+  const markNo = document.createElement("span");
+  markNo.className = "today-mark-no";
+  markNo.textContent = String(meta?.lesson_no || 1).padStart(2, "0");
+  mark.append(markNo);
   const body = document.createElement("div");
   body.className = "today-cover-body";
   const kicker = document.createElement("p");
@@ -2653,7 +3617,7 @@ function renderReadingArticle(article) {
   title.textContent = passage.title_zh || article.title_zh || "短文";
   const help = document.createElement("p");
   help.className = "audio-tag";
-  help.textContent = "每个单词都能点开。浅蓝虚线是词汇，紫色实线是语法，短句另有划线。朗读是这台设备的系统语音，不是录音。";
+  help.textContent = "每个单词都能点开。红线是词汇，蓝线是语法，短句是蓝色波浪线。朗读是这台设备的系统语音，不是录音。";
   body.append(kicker, title, help);
   if (paragraphs.length) {
     const index = Math.min(Math.max(0, state.readingIndex || 0), paragraphs.length - 1);
@@ -2697,6 +3661,47 @@ function renderReadingArticle(article) {
         block: "start",
       });
     }, "阅读"));
+  }
+  const lessonId = article.id || articleId;
+  page.append(shadowBarElement(shadowToggleButton()));
+  if (state.shadowOn) {
+    const sentences = shadowArticleSentences(article);
+    const doneSet = readShadowDone(lessonId);
+    const total = sentences.length;
+    const panel = document.createElement("section");
+    panel.className = "shadow-panel";
+    panel.setAttribute("aria-label", "跟读面板");
+    const head = document.createElement("div");
+    head.className = "shadow-panel-head";
+    const progressEl = document.createElement("p");
+    progressEl.className = "shadow-progress";
+    progressEl.setAttribute("aria-live", "polite");
+    progressEl.textContent = shadowProgressText(doneSet, total);
+    head.append(shadowRateGroup(), progressEl);
+    panel.append(head, shadowMicNote());
+    if (!sentences.length) {
+      const empty = document.createElement("p");
+      empty.className = "audio-tag";
+      empty.textContent = "这篇短文还没有可跟读的句子。";
+      panel.append(empty);
+    } else {
+      const list = document.createElement("div");
+      list.className = "shadow-list";
+      sentences.forEach((item, sentenceIndex) => {
+        list.append(shadowRowElement({
+          index: sentenceIndex,
+          sentence: item.english,
+          chinese: item.chinese,
+          lessonId,
+          doneSet,
+          progressEl,
+          total,
+          showSentence: true,
+        }));
+      });
+      panel.append(list);
+    }
+    page.append(panel);
   }
   const finish = document.createElement("p");
   finish.className = "reading-finish";
@@ -2913,10 +3918,7 @@ function renderTalkTopics() {
     btn.className = "today-lesson-btn is-unread";
     const no = meta?.lesson_no || index + 1;
     btn.setAttribute("aria-label", `${no}. ${item.title_zh}`);
-    const badge = document.createElement("span");
-    badge.className = "today-index-no " + lessonTone(no);
-    badge.setAttribute("aria-hidden", "true");
-    badge.textContent = String(no).padStart(2, "0");
+    const badge = lessonStatusNode(no, "unread");
     const copy = document.createElement("span");
     copy.className = "today-index-copy";
     const name = document.createElement("p");
@@ -2930,6 +3932,8 @@ function renderTalkTopics() {
     btn.addEventListener("click", () => go("talk", item.id));
     row.append(btn);
     return row;
+  }, {
+    groupCount: (group) => `${group.items.length} ${group.items.every(({ item }) => item.scene_only) ? "个场景" : "个话题"}`,
   });
   root.append(shelf);
   return root;
@@ -2938,15 +3942,6 @@ function renderTalkTopics() {
 function renderDialogueScene() {
   const root = document.createDocumentFragment();
   const lesson = state.lesson;
-  const backWrap = document.createElement("p");
-  const back = document.createElement("button");
-  back.type = "button";
-  back.className = "ghost";
-  back.textContent = "返回话题列表";
-  back.addEventListener("click", () => go("talk"));
-  backWrap.append(back);
-  root.append(backWrap);
-
   const scene = document.createElement("section");
   scene.className = "card dialogue-scene";
   const kicker = document.createElement("p");
@@ -2963,8 +3958,34 @@ function renderDialogueScene() {
   const transcript = document.createElement("div");
   transcript.className = "dialogue-transcript";
   transcript.setAttribute("aria-label", "完整中英对照对话");
-  (lesson.dialogue || []).forEach((line) => transcript.append(renderScriptLine(line)));
-  scene.append(kicker, title, englishTitle, context, transcript);
+  const dialogue = lesson.dialogue || [];
+  const lessonId = lesson.id || pageId().itemId || "dialogue";
+  const doneSet = state.shadowOn ? readShadowDone(lessonId) : null;
+  const total = dialogue.length;
+  const progressEl = document.createElement("p");
+  progressEl.className = "shadow-progress";
+  progressEl.setAttribute("aria-live", "polite");
+  if (doneSet) progressEl.textContent = shadowProgressText(doneSet, total);
+  const bar = shadowBarElement(shadowToggleButton());
+  if (state.shadowOn) bar.append(shadowRateGroup(), progressEl, shadowMicNote());
+  scene.append(kicker, title, englishTitle, context, bar);
+  dialogue.forEach((line, lineIndex) => {
+    const block = renderScriptLine(line);
+    if (state.shadowOn) {
+      block.append(shadowRowElement({
+        index: lineIndex,
+        sentence: line.english,
+        lessonId,
+        doneSet,
+        doneTarget: block,
+        progressEl,
+        total,
+        showSentence: false,
+      }));
+    }
+    transcript.append(block);
+  });
+  scene.append(transcript);
   root.append(scene);
   return root;
 }
@@ -3202,6 +4223,7 @@ function ringChart(value, total, caption) {
   });
   svg.append(
     svgEl("circle", {
+      class: "ring-track",
       cx: 54,
       cy: 54,
       r: radius,
@@ -3213,6 +4235,7 @@ function ringChart(value, total, caption) {
   if (pct > 0) {
     svg.append(
       svgEl("circle", {
+        class: "ring-progress",
         cx: 54,
         cy: 54,
         r: radius,
@@ -3285,7 +4308,11 @@ function renderProgress() {
   layout.className = "today-cover";
   const mark = document.createElement("p");
   mark.className = "today-mark";
-  mark.textContent = String(doneCount).padStart(2, "0");
+  mark.setAttribute("aria-hidden", "true");
+  const markNo = document.createElement("span");
+  markNo.className = "today-mark-no";
+  markNo.textContent = String(doneCount).padStart(2, "0");
+  mark.append(markNo);
   const body = document.createElement("div");
   body.className = "today-cover-body";
   const kicker = document.createElement("p");
@@ -3405,24 +4432,146 @@ function renderProgress() {
   return root;
 }
 
+function routeKeyOf(route) {
+  return `${route.page}/${route.itemId || ""}`;
+}
+
+function resolveFocusMode(route) {
+  if (route.page === "reading" && route.itemId) return "article";
+  if (route.page === "talk" && route.itemId && state.lesson?.id === route.itemId && state.lesson?.scene_only) return "scene";
+  return "";
+}
+
+function paintFocusBar(mode) {
+  const active = Boolean(mode);
+  if (focusBar) focusBar.setAttribute("aria-hidden", active ? "false" : "true");
+  if (!mode) return;
+  let title = "";
+  if (mode === "article") {
+    const article = state.reading?.id === pageId().itemId ? state.reading : null;
+    const paragraphs = article?.passage?.paragraphs || [];
+    const index = Math.min(Math.max(0, state.readingIndex || 0), Math.max(0, paragraphs.length - 1));
+    title = article?.passage?.title_zh || article?.title_zh || "阅读";
+    if (focusProgress) focusProgress.textContent = paragraphs.length ? `${index + 1} / ${paragraphs.length}` : "";
+    if (focusBack) {
+      focusBack.setAttribute("aria-label", "返回文章列表");
+      focusBack.title = "返回文章列表";
+    }
+  } else {
+    const lesson = state.lesson || {};
+    title = lesson.task?.title_zh || lesson.title_zh || "对话场景";
+    if (focusProgress) focusProgress.textContent = "0%";
+    if (focusBack) {
+      focusBack.setAttribute("aria-label", "返回话题列表");
+      focusBack.title = "返回话题列表";
+    }
+  }
+  if (focusTitle) focusTitle.textContent = title;
+}
+
+function scrollProgressRatio(scrollY) {
+  const doc = document.documentElement;
+  const max = Math.max(1, (doc.scrollHeight || 0) - window.innerHeight);
+  return Math.min(1, Math.max(0, scrollY / max));
+}
+
+function updateFocusProgress(scrollY = window.scrollY || 0) {
+  const mode = state.focusMode;
+  if (!mode) return;
+  const ratio = scrollProgressRatio(scrollY);
+  let fill = ratio;
+  if (mode === "article") {
+    const paragraphs = state.reading?.passage?.paragraphs || [];
+    const total = paragraphs.length || 1;
+    const index = Math.min(Math.max(0, state.readingIndex || 0), total - 1);
+    const scrollable = (document.documentElement.scrollHeight || 0) - window.innerHeight > 4;
+    const local = scrollable ? ratio : 0;
+    fill = Math.min(1, (index + local) / total);
+    if (focusProgress) focusProgress.textContent = `${index + 1} / ${total}`;
+  } else if (focusProgress) {
+    focusProgress.textContent = `${Math.round(ratio * 100)}%`;
+  }
+  if (focusFill) focusFill.style.width = `${(fill * 100).toFixed(1)}%`;
+}
+
+let lastScrollY = 0;
+let scrollDelta = 0;
+let scrollFrame = 0;
+
+function applyScrollUi() {
+  scrollFrame = 0;
+  const y = window.scrollY || window.pageYOffset || 0;
+  document.body.classList.toggle("is-scrolled", y > 8);
+  if (document.body.classList.contains("is-focus")) {
+    scrollDelta += y - lastScrollY;
+    if (y <= 4) {
+      document.body.classList.remove("topbar-hidden");
+      scrollDelta = 0;
+    } else if (scrollDelta > 10 && y > 4) {
+      document.body.classList.add("topbar-hidden");
+      scrollDelta = 0;
+    } else if (scrollDelta < -6) {
+      document.body.classList.remove("topbar-hidden");
+      scrollDelta = 0;
+    }
+  } else {
+    document.body.classList.remove("topbar-hidden");
+    scrollDelta = 0;
+  }
+  lastScrollY = y;
+  updateFocusProgress(y);
+}
+
+function queueScrollUi() {
+  if (scrollFrame) return;
+  scrollFrame = requestAnimationFrame(applyScrollUi);
+}
+
+function resetScrollUi() {
+  scrollDelta = 0;
+  lastScrollY = window.scrollY || window.pageYOffset || 0;
+  document.body.classList.remove("topbar-hidden", "is-scrolled");
+  if (scrollFrame) {
+    cancelAnimationFrame(scrollFrame);
+    scrollFrame = 0;
+  }
+}
+
 function render() {
   stopVoice();
   closeGloss();
+  stopShadowMedia();
   const route = pageId();
+  const routeKey = routeKeyOf(route);
+  if (state.shadowRouteKey !== routeKey) {
+    state.shadowRouteKey = routeKey;
+    state.shadowOn = false;
+    shadowMedia.micError = "";
+    shadowMedia.notice = "";
+  }
   state.page = route.page;
   const active = document.activeElement;
   const keepSearch = active && active.classList.contains("search");
   const cursor = keepSearch ? active.selectionStart : null;
+  const focusMode = resolveFocusMode(route);
+  state.focusMode = focusMode;
+  document.body.classList.toggle("is-focus", Boolean(focusMode));
+  document.body.classList.toggle("is-focus-article", focusMode === "article");
+  document.body.classList.toggle("is-focus-scene", focusMode === "scene");
+  document.body.classList.toggle("is-focus-vocab", state.page === "vocab");
   paintNav();
+  paintFocusBar(focusMode);
   view.classList.toggle("is-vocab", state.page === "vocab");
   view.classList.toggle("is-today", state.page === "today");
   view.classList.toggle("is-reading", state.page === "reading");
   view.classList.toggle("is-article", state.page === "reading" && Boolean(state.reading?.passage));
-  view.classList.toggle("is-talk", state.page === "talk" && !pageId().itemId);
+  view.classList.toggle("is-talk", state.page === "talk" && !route.itemId);
+  view.classList.toggle("is-scene", focusMode === "scene");
   view.classList.toggle("is-progress", state.page === "progress");
+  view.classList.remove("page-enter");
   view.replaceChildren();
   if (state.loading) {
-    view.append(banner("loading", "正在打开…"));
+    view.append(renderSkeleton());
     return;
   }
   if (state.conflict) view.append(renderConflict());
@@ -3439,6 +4588,16 @@ function render() {
     progress: renderProgress,
   }[state.page];
   view.append(page());
+  const key = routeKeyOf(route);
+  if (state.renderedRouteKey !== key) {
+    state.renderedRouteKey = key;
+    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      view.classList.add("page-enter");
+      view.querySelectorAll(".today-index > li").forEach((item, index) => {
+        item.style.setProperty("--stagger", `${Math.min(index, 8) * 24}ms`);
+      });
+    }
+  }
   if (state.aimRecap && !state.loading) {
     const recap = document.getElementById("lesson-recap");
     if (recap) {
@@ -3453,6 +4612,9 @@ function render() {
       if (cursor != null) search.setSelectionRange(cursor, cursor);
     }
   }
+  requestAnimationFrame(() => {
+    applyScrollUi();
+  });
   scheduleReviewPopup();
 }
 
@@ -3469,10 +4631,23 @@ zhToggle.addEventListener("click", async () => {
   }
 });
 
+focusBack?.addEventListener("click", () => {
+  go(state.focusMode === "article" ? "reading" : "talk");
+});
+
 window.addEventListener("hashchange", () => {
   const route = pageId();
+  const key = routeKeyOf(route);
+  if (key !== state.routeKey) {
+    state.routeKey = key;
+    resetScrollUi();
+    window.scrollTo(0, 0);
+  }
   state.page = route.page;
   state.flipped = false;
+  state.recallCard = null;
+  state.recallDraft = "";
+  state.recallDraftKey = "";
   loadCore();
 });
 
@@ -3513,10 +4688,13 @@ const resetReviewIdle = () => {
 window.addEventListener("pointerdown", resetReviewIdle, { passive: true });
 window.addEventListener("keydown", resetReviewIdle);
 window.addEventListener("scroll", resetReviewIdle, { passive: true });
+window.addEventListener("scroll", queueScrollUi, { passive: true });
+window.addEventListener("resize", () => updateFocusProgress(), { passive: true });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") scheduleReviewPopup();
   else clearReviewIdleTimer();
 });
+window.addEventListener("pagehide", () => stopShadowMedia());
 
 if (!Offline.inShell() && "serviceWorker" in navigator) {
   navigator.serviceWorker.register("/static/sw.js").catch(() => {});
@@ -3536,6 +4714,7 @@ document.querySelector("#home-base-cancel")?.addEventListener("click", () => {
 {
   const route = pageId();
   state.page = route.page;
+  state.routeKey = routeKeyOf(route);
   state.shell = Offline.inShell();
   bindShellBackButton();
   Offline.metaGet("serverBase").then((saved) => {

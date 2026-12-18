@@ -953,6 +953,7 @@ def talk_topics() -> dict:
                 "title_zh": lesson["title_zh"],
                 "month": lesson["month"],
                 "lesson_no": index,
+                "group_zh": lesson.get("group_zh", ""),
                 "scene_only": bool(lesson.get("scene_only", lesson.get("passage") is None)),
             }
             for index, lesson in enumerate(seed.TALK_TOPICS, start=1)

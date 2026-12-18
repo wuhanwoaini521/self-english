@@ -20,8 +20,8 @@
   <link rel="apple-touch-icon" href="/static/icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;600;700;800;900&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/app.css?v=154">
+  <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,500;1,6..72,600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/app.css?v=166">
 </head>
 <body>
   <div class="app pixel-dither-bg">
@@ -37,6 +37,11 @@
         <div class="brand-block mobile-only">
           <p class="brand">English</p>
           <p class="brand-note">提升小吴计划</p>
+        </div>
+        <div class="focus-bar" id="focus-bar" aria-hidden="true">
+          <button type="button" class="focus-back" id="focus-back" aria-label="返回"><span aria-hidden="true">‹</span><span>返回</span></button>
+          <p class="focus-title" id="focus-title"></p>
+          <span class="focus-progress" id="focus-progress"></span>
         </div>
         <div class="topbar-side">
           <p id="sync-note" class="sync-note" hidden></p>
@@ -55,6 +60,7 @@
           </div>
         </div>
       </header>
+      <div class="focus-progress-line" id="focus-progress-line" aria-hidden="true"><span id="focus-progress-fill"></span></div>
       <dialog id="home-base-dialog">
         <form id="home-base-form" method="dialog">
           <h2>家里的地址</h2>
@@ -73,6 +79,6 @@
     <nav class="tabbar" data-nav aria-label="页面"></nav>
   </div>
   <script src="/static/offline.js?v=2"></script>
-  <script src="/static/app.js?v=127"></script>
+  <script src="/static/app.js?v=136"></script>
 </body>
 </html>

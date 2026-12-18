@@ -17,8 +17,8 @@ KNOWN = "known"
 UNKNOWN = "unknown"
 MARK_RESULTS = (KNOWN, UNKNOWN)
 MARK_RESULT_ZH = {KNOWN: "会", UNKNOWN: "不会"}
-# After 「会」, wait these days (Ebbinghaus-style, weeks not days).
-KNOWN_DAYS = {1: 14, 2: 30, 3: 60, 4: 60}
+# After 「会」, wait these days (short intervals first, then widen).
+KNOWN_DAYS = {1: 3, 2: 7, 3: 14, 4: 30}
 
 
 def utcnow() -> datetime:
@@ -56,8 +56,8 @@ def schedule_mark(box: int, result: str, *, prior: str | None = None, now: datet
     """Return (box, interval_days, due_at) for 会 / 不会.
 
     不会: box 1, due in 1 day, stay in teaching.
-    会 from unmarked/unknown: box 1, due in 14 days.
-    会 from already-known: box up one, wait 14 / 30 / 60 / 60 days.
+    会 from unmarked/unknown: box 1, due in 3 days.
+    会 from already-known: box up one, wait 3 / 7 / 14 / 30 days.
     """
     now = now or utcnow()
     if result not in MARK_RESULTS:

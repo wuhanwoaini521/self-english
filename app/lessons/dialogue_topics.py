@@ -5,6 +5,10 @@ from __future__ import annotations
 from app.lesson_builder import _lesson, _line, phrase, vocab
 
 
+DEFAULT_SOURCE_NOTE = "原创中英对照场景对话：讨论英语学习应用的产品界面协作。"
+TRAVEL_NOTE = "原创中英对照场景对话：出国旅行中的机场、酒店、餐厅与问路。"
+
+
 def _scene_topic(
     *,
     lesson_id: str,
@@ -12,14 +16,16 @@ def _scene_topic(
     title_zh: str,
     scene_zh: str,
     dialogue: list[dict],
+    source_note: str = DEFAULT_SOURCE_NOTE,
+    group_zh: str = "产品界面协作",
 ) -> dict:
-    return _lesson(
+    lesson = _lesson(
         lesson_id=lesson_id,
         title=title,
         title_zh=title_zh,
         month=3,
         level="CET-4",
-        source_note="原创中英对照场景对话：讨论英语学习应用的产品界面协作。",
+        source_note=source_note,
         task_title_zh=f"场景：{title_zh}",
         task_placeholder="",
         submit_label="",
@@ -33,6 +39,8 @@ def _scene_topic(
         passage=None,
         scene_only=True,
     )
+    lesson["group_zh"] = group_zh
+    return lesson
 
 
 UI_FEEDBACK = _scene_topic(
@@ -233,4 +241,302 @@ KEEP_STUDY_FLOW = _scene_topic(
 )
 
 
-DIALOGUE_TOPICS = [UI_FEEDBACK, REVIEW_BUTTONS, SELECTED_STATE, KEEP_STUDY_FLOW]
+AIRPORT_DELAY = _scene_topic(
+    lesson_id="dialogue-airport-delay",
+    title="Check In, Then Rebook",
+    title_zh="机场值机，延误后改签",
+    scene_zh="小林在机场柜台办理登机、托运行李，并询问登机口。广播通知航班延误后，她回到柜台改签下一班，并问能不能拿餐券或补偿。",
+    source_note=TRAVEL_NOTE,
+    group_zh="旅行对话",
+    dialogue=[
+        _line(
+            "you", "小林 · 旅客", "你好，我要办理飞往伦敦的航班值机。",
+            "Hi, I'd like to ",
+            phrase("check in", phonetic="/tʃek ɪn/", sense_zh="办理值机；登记入住"),
+            " for the flight to London.",
+        ),
+        _line(
+            "agent", "Emma · 机场地勤", "好的。请出示护照和预订号。",
+            "Sure. May I see your ",
+            vocab("passport", phonetic="/ˈpɑːspɔːt/", pos="名词", sense_zh="护照"),
+            " and ",
+            phrase("booking number", phonetic="/ˈbʊkɪŋ ˌnʌmbə/", sense_zh="预订号"),
+            ", please?",
+        ),
+        _line(
+            "you", "小林 · 旅客", "在这里。我想托运这个包。",
+            "Here you are. I'd like to ",
+            phrase("check this bag", phonetic="/tʃek ðɪs bæɡ/", sense_zh="托运这个包"),
+            ".",
+        ),
+        _line(
+            "agent", "Emma · 机场地勤", "这是您的登机牌。登机口是 32 号，10:20 开始登机。",
+            "Here's your ",
+            vocab("boarding pass", phonetic="/ˈbɔːdɪŋ pɑːs/", pos="名词", sense_zh="登机牌"),
+            ". Your ",
+            vocab("gate", phonetic="/ɡeɪt/", pos="名词", sense_zh="登机口"),
+            " is 32, and boarding starts at 10:20.",
+        ),
+        _line(
+            "you", "小林 · 旅客", "谢谢。登机口离这里远吗？",
+            "Thanks. Is the gate far from here?",
+        ),
+        _line(
+            "agent", "Emma · 机场地勤", "走路大概十分钟。",
+            "It's about a ten-minute walk.",
+        ),
+        _line(
+            "you", "小林 · 旅客", "不好意思，广播说航班延误了。我能改签下一班吗？",
+            "Excuse me, the announcement says the flight is ",
+            vocab("delayed", phonetic="/dɪˈleɪd/", pos="形容词", sense_zh="延误的"),
+            ". Can I change to the next flight?",
+        ),
+        _line(
+            "agent", "Emma · 机场地勤", "可以。下一班今晚 8 点起飞，还有座位。",
+            "Sure. The next flight leaves at 8 tonight, and there are seats ",
+            vocab("available", phonetic="/əˈveɪləbl/", pos="形容词", sense_zh="有空的；可用的"),
+            ".",
+        ),
+        _line(
+            "you", "小林 · 旅客", "太好了。请帮我改签到那班。另外，我能拿餐券或补偿吗？",
+            "Great. Please ",
+            vocab("rebook", phonetic="/ˌriːˈbʊk/", pos="动词", sense_zh="改签；重新预订"),
+            " me on that flight. Also, can I get a ",
+            vocab("meal voucher", phonetic="/miːl ˈvaʊtʃə/", pos="名词短语", sense_zh="餐券"),
+            " or some ",
+            vocab("compensation", phonetic="/ˌkɒmpenˈseɪʃn/", pos="名词", sense_zh="补偿"),
+            "?",
+        ),
+        _line(
+            "agent", "Emma · 机场地勤", "我把餐券和新的登机牌放在一起。请留意屏幕上的新登机口。",
+            "I'll put a meal voucher with your new boarding pass. Please ",
+            phrase("keep an eye on", phonetic="/kiːp ən aɪ ɒn/", sense_zh="留意；盯着"),
+            " the screen for the new gate.",
+        ),
+    ],
+)
+
+
+HOTEL_ROOM_ISSUE = _scene_topic(
+    lesson_id="dialogue-hotel-room-issue",
+    title="The Room Isn't What I Booked",
+    title_zh="酒店房间和预订不一样",
+    scene_zh="小林到酒店办理入住，发现预订的双床房变成了一张大床，房间没有热水而且很吵。她请前台换房，并问清早餐和退房时间。",
+    source_note=TRAVEL_NOTE,
+    group_zh="旅行对话",
+    dialogue=[
+        _line(
+            "you", "小林 · 旅客", "你好，我用林这个名字订了房。我要办理入住。",
+            "Hi, I have a booking ",
+            phrase("under the name of", phonetic="/ˈʌndə ðə neɪm əv/", sense_zh="以……的名字（预订）"),
+            " Lin. I'd like to check in.",
+        ),
+        _line(
+            "frontdesk", "Amy · 酒店前台", "欢迎。请给我看一下护照。这是您的房卡，房间在 508。",
+            "Welcome. May I see your passport, please? Here's your ",
+            vocab("key card", phonetic="/ˈkiː kɑːd/", pos="名词短语", sense_zh="房卡"),
+            " for room 508.",
+        ),
+        _line(
+            "you", "小林 · 旅客", "谢谢。不过我订的是双床房，这间为什么只有一张大床？",
+            "Thanks. But I booked a ",
+            phrase("twin room", phonetic="/twɪn ruːm/", sense_zh="双床房"),
+            ". Why does this room have only one big bed?",
+        ),
+        _line(
+            "frontdesk", "Amy · 酒店前台", "抱歉，双床房今天都满了。",
+            "Sorry, all our twin rooms are full today.",
+        ),
+        _line(
+            "you", "小林 · 旅客", "而且房间里没有热水，外面也很吵。能帮我换个房间吗？",
+            "Also, there's no hot water in the room, and it's very ",
+            vocab("noisy", phonetic="/ˈnɔɪzi/", pos="形容词", sense_zh="吵闹的"),
+            " outside. Could you change my room, please?",
+        ),
+        _line(
+            "frontdesk", "Amy · 酒店前台", "我看看……十二楼有一间安静的双床房。",
+            "Let me check... We have a quiet twin room on the 12th floor.",
+        ),
+        _line(
+            "you", "小林 · 旅客", "那太好了。麻烦帮我换过去。早餐几点开始？",
+            "That would be great. Please move me there. What time does breakfast start?",
+        ),
+        _line(
+            "frontdesk", "Amy · 酒店前台", "早餐是早上 7 点到 10 点，在一楼餐厅。退房时间是中午 12 点。",
+            "Breakfast is from 7 to 10 a.m. in the restaurant on the first floor. ",
+            phrase("Check-out", phonetic="/ˈtʃekaʊt/", sense_zh="退房"),
+            " is at noon.",
+        ),
+        _line(
+            "you", "小林 · 旅客", "早餐包含在房费里吗？",
+            "Is breakfast ",
+            vocab("included", phonetic="/ɪnˈkluːdɪd/", pos="形容词", sense_zh="包含在内的"),
+            " in the room price?",
+        ),
+        _line(
+            "frontdesk", "Amy · 酒店前台", "包含的。我让人把新房卡送上去，也可以帮您拿行李。",
+            "Yes, it's included. I'll send the new key card up, and someone can help with your bags.",
+        ),
+    ],
+)
+
+
+RESTAURANT_ORDER = _scene_topic(
+    lesson_id="dialogue-restaurant-order-pay",
+    title="A Table for Two, Please",
+    title_zh="餐厅点餐、结账和打包",
+    scene_zh="两位旅客在餐厅入座，问服务员推荐，点餐时说明不吃辣、想要清淡一点，中途请人加水，最后问账单、刷卡结账并打包剩下的菜。",
+    source_note=TRAVEL_NOTE,
+    group_zh="旅行对话",
+    dialogue=[
+        _line(
+            "you", "小林 · 旅客", "晚上好，两位。有靠窗的桌子吗？",
+            "Good evening. A ",
+            phrase("table for two", phonetic="/ˈteɪbl fə tuː/", sense_zh="两人桌"),
+            ", please. Do you have one by the window?",
+        ),
+        _line(
+            "server", "Tom · 餐厅服务员", "有的，这边请。这是菜单。",
+            "Yes, this way, please. Here's the menu.",
+        ),
+        _line(
+            "you", "小林 · 旅客", "谢谢。有什么推荐吗？",
+            "Thanks. What do you ",
+            vocab("recommend", phonetic="/ˌrekəˈmend/", pos="动词", sense_zh="推荐"),
+            "?",
+        ),
+        _line(
+            "server", "Tom · 餐厅服务员", "今天的烤鸡和番茄意面都不错。",
+            "The ",
+            vocab("roast chicken", phonetic="/rəʊst ˈtʃɪkɪn/", pos="名词短语", sense_zh="烤鸡"),
+            " and the tomato ",
+            vocab("pasta", phonetic="/ˈpæstə/", pos="名词", sense_zh="意大利面"),
+            " are both good today.",
+        ),
+        _line(
+            "you", "小林 · 旅客", "我要烤鸡。我不吃辣，可以做清淡一点吗？",
+            "I'll have the roast chicken. I don't eat ",
+            vocab("spicy", phonetic="/ˈspaɪsi/", pos="形容词", sense_zh="辣的"),
+            " food. Could you make it ",
+            vocab("mild", phonetic="/maɪld/", pos="形容词", sense_zh="清淡的；不辣的"),
+            "?",
+        ),
+        _line(
+            "server", "Tom · 餐厅服务员", "没问题。要喝点什么吗？",
+            "No problem. Anything to drink?",
+        ),
+        _line(
+            "you", "小林 · 旅客", "只要水，谢谢。",
+            "Just water, please.",
+        ),
+        _line(
+            "server", "Tom · 餐厅服务员", "好的。这是您的烤鸡，请慢用。",
+            "Sure. Here's your roast chicken. Enjoy!",
+        ),
+        _line(
+            "you", "小林 · 旅客", "不好意思，可以再给我们加点水吗？也请给我们账单。可以刷卡，剩下的能打包吗？",
+            "Excuse me, could we have ",
+            phrase("some more water", phonetic="/sʌm mɔː ˈwɔːtə/", sense_zh="再添点水"),
+            ", please? And could we have the bill? Can I ",
+            phrase("pay by card", phonetic="/peɪ baɪ kɑːd/", sense_zh="刷卡支付"),
+            ", and could you ",
+            phrase("box up", phonetic="/bɒks ʌp/", sense_zh="打包"),
+            " the rest?",
+        ),
+        _line(
+            "server", "Tom · 餐厅服务员", "当然。这是账单。可以刷卡，我帮您把剩下的打包。",
+            "Of course. Here's the bill. You can pay by card, and I'll box up the rest for you.",
+        ),
+    ],
+)
+
+
+DIRECTIONS_TRANSIT = _scene_topic(
+    lesson_id="dialogue-directions-transit",
+    title="Which Way to the Subway?",
+    title_zh="问路、买票和打车",
+    scene_zh="小林在街上向路人打听最近的地铁站和公交，确认方向和站数，问在哪里买票。后来她坐出租车去酒店，并先确认车费。",
+    source_note=TRAVEL_NOTE,
+    group_zh="旅行对话",
+    dialogue=[
+        _line(
+            "you", "小林 · 旅客", "不好意思，请问最近的地铁站在哪里？",
+            "Excuse me, where is the ",
+            vocab("nearest", phonetic="/ˈnɪərɪst/", pos="形容词", sense_zh="最近的"),
+            " ",
+            phrase("subway station", phonetic="/ˈsʌbweɪ ˌsteɪʃn/", sense_zh="地铁站"),
+            "?",
+        ),
+        _line(
+            "local", "路人", "一直往前走，在第二个路口左转。",
+            phrase("Go straight ahead", phonetic="/ɡəʊ streɪt əˈhed/", sense_zh="一直往前走"),
+            " and turn left at the second corner.",
+        ),
+        _line(
+            "you", "小林 · 旅客", "远吗？走路要多久？",
+            "Is it far? How long does it take ",
+            phrase("on foot", phonetic="/ɒn fʊt/", sense_zh="步行"),
+            "?",
+        ),
+        _line(
+            "local", "路人", "不远，大概五分钟。你也可以在街对面坐 12 路公交。",
+            "Not far, about five minutes. You can also take bus 12 ",
+            phrase("across the street", phonetic="/əˈkrɒs ðə striːt/", sense_zh="在街对面"),
+            ".",
+        ),
+        _line(
+            "you", "小林 · 旅客", "坐公交到市中心要几站？",
+            "How many ",
+            vocab("stops", phonetic="/stɒps/", pos="名词复数", sense_zh="站"),
+            " is it to the city center by bus?",
+        ),
+        _line(
+            "local", "路人", "四站。方向没错，就在那边上车，站牌上写着 City Center。",
+            "Four stops. You're going ",
+            phrase("the right way", phonetic="/ðə raɪt weɪ/", sense_zh="正确方向"),
+            ". Get on over there; the ",
+            vocab("sign", phonetic="/saɪn/", pos="名词", sense_zh="指示牌"),
+            " says City Center.",
+        ),
+        _line(
+            "you", "小林 · 旅客", "谢谢！请问在哪里买票？",
+            "Thanks! Where can I buy a ticket?",
+        ),
+        _line(
+            "local", "路人", "地铁站里有自动售票机，也可以用手机扫码。",
+            "There are ",
+            vocab("ticket machines", phonetic="/ˈtɪkɪt məˌʃiːnz/", pos="名词短语", sense_zh="自动售票机"),
+            " in the subway station, and you can also ",
+            phrase("scan the code", phonetic="/skæn ðə kəʊd/", sense_zh="扫码"),
+            " with your phone.",
+        ),
+        _line(
+            "you", "小林 · 旅客（在出租车上）", "师傅，能送我到这家酒店吗？车费大概多少？",
+            "Driver, could you ",
+            phrase("take me to", phonetic="/teɪk miː tə/", sense_zh="送我去"),
+            " this hotel? About how much is the ",
+            vocab("fare", phonetic="/feə/", pos="名词", sense_zh="车费"),
+            "?",
+        ),
+        _line(
+            "driver", "出租车司机", "大概二十美元，按计价器收费。我把您送到门口。",
+            "It's about twenty dollars ",
+            phrase("on the meter", phonetic="/ɒn ðə ˈmiːtə/", sense_zh="按计价器收费"),
+            ". I can ",
+            phrase("drop you at the door", phonetic="/drɒp juː ət ðə dɔː/", sense_zh="把您送到门口"),
+            ".",
+        ),
+    ],
+)
+
+
+DIALOGUE_TOPICS = [
+    UI_FEEDBACK,
+    REVIEW_BUTTONS,
+    SELECTED_STATE,
+    KEEP_STUDY_FLOW,
+    AIRPORT_DELAY,
+    HOTEL_ROOM_ISSUE,
+    RESTAURANT_ORDER,
+    DIRECTIONS_TRANSIT,
+]

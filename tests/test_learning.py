@@ -72,12 +72,38 @@ class LearningDbTest(unittest.TestCase):
                 "dialogue-review-buttons",
                 "dialogue-selected-state",
                 "dialogue-keep-study-flow",
+                "dialogue-airport-delay",
+                "dialogue-hotel-room-issue",
+                "dialogue-restaurant-order-pay",
+                "dialogue-directions-transit",
             ],
         )
         month3_readings = [item for item in self.seed.READING_LESSONS if item["month"] == 3]
         self.assertEqual([item["id"] for item in month3_readings], ["product-13-word-popup", "product-14-selected-state"])
         dialogue_scenes = [item for item in month3 if item["scene_only"] and item["passage"] is None]
-        self.assertEqual(len(dialogue_scenes), 4)
+        self.assertEqual(len(dialogue_scenes), 8)
+        month4 = [item for item in self.seed.LESSONS if item["month"] == 4]
+        self.assertEqual(
+            [item["id"] for item in month4],
+            [
+                "travel-15-pharmacy-abroad",
+                "travel-16-renting-a-car",
+                "travel-17-tax-refund",
+                "travel-18-missing-bag",
+            ],
+        )
+        self.assertTrue(all(item["level"] == "CET-4" for item in month4))
+        self.assertTrue(all(item["source_note"].startswith("原创精读") for item in month4))
+        month4_readings = [item for item in self.seed.READING_LESSONS if item["month"] == 4]
+        self.assertEqual(
+            [item["id"] for item in month4_readings],
+            [
+                "travel-15-pharmacy-abroad",
+                "travel-16-renting-a-car",
+                "travel-17-tax-refund",
+                "travel-18-missing-bag",
+            ],
+        )
 
         payload = self.learning.lesson_payload(self.seed.LESSON_ID)
         first = payload["dialogue"][0]
@@ -95,7 +121,7 @@ class LearningDbTest(unittest.TestCase):
         ]
         self.assertIn("deadline", marks)
         saved = self.learning.mark_headword("deadline", "会")
-        self.assertEqual(saved["interval_days"], 14)
+        self.assertEqual(saved["interval_days"], 3)
         hidden = [
             mark["headword"]
             for para in self.learning.reading_payload(second["id"])["passage"]["paragraphs"]
@@ -137,7 +163,7 @@ class LearningDbTest(unittest.TestCase):
             simply = self.learning.gloss_word("simply")
             self.assertEqual((simply["headword"], simply["sense_zh"], simply["pos"]), ("simply", "简单地", "副词"))
             saved = self.learning.mark_headword("simply", "会")
-            self.assertEqual((saved["headword_id"], saved["interval_days"]), ("simply", 14))
+            self.assertEqual((saved["headword_id"], saved["interval_days"]), ("simply", 3))
             again = self.learning.gloss_word("simply")
             self.assertEqual(again["status"], "known")
         queue = {item["headword_id"] for item in self.learning.vocab_queue()["items"]}
@@ -183,6 +209,23 @@ class LearningDbTest(unittest.TestCase):
                 160,
             )
             self.assertTrue(article["scene_only"])
+        for travel_id in (
+            "travel-15-pharmacy-abroad",
+            "travel-16-renting-a-car",
+            "travel-17-tax-refund",
+            "travel-18-missing-bag",
+        ):
+            travel = self.learning.reading_payload(travel_id)
+            self.assertEqual(travel["level"], "CET-4")
+            self.assertEqual(len(travel["passage"]["paragraphs"]), 4)
+            for para in travel["passage"]["paragraphs"]:
+                self.assertTrue(45 <= len(para["english"].split()) <= 70, travel_id)
+                self.assertTrue(2 <= len(para["marks"]) <= 4, travel_id)
+            self.assertEqual(len(travel["questions"]), 3)
+            self.assertTrue(all(len(item["options"]) == 4 for item in travel["questions"]))
+            self.assertTrue(8 <= len(travel["expressions"]) <= 10, travel_id)
+            self.assertTrue(all(len(line["marks"]) > 0 for line in travel["dialogue"]))
+            self.assertTrue(8 <= len(travel["dialogue"]) <= 10)
         listed = self.learning.readings_list()["items"]
         self.assertEqual(len(listed), len(self.seed.READING_LESSONS))
         self.assertNotIn(pilot["id"], {item["id"] for item in listed})
@@ -197,9 +240,21 @@ class LearningDbTest(unittest.TestCase):
         self.assertTrue(next(item for item in topics if item["id"] == pilot["id"])["scene_only"])
         scene_ids = {item["id"] for item in self.seed.LESSONS if item["passage"] is None}
         topic_by_id = {item["id"]: item for item in topics}
-        self.assertEqual(len(scene_ids), 4)
+        self.assertEqual(len(scene_ids), 8)
         self.assertTrue(all(topic_by_id[item]["scene_only"] for item in scene_ids))
-        self.assertTrue(all(len(self.learning.lesson_payload(item)["dialogue"]) == 9 for item in scene_ids))
+        self.assertTrue(all(8 <= len(self.learning.lesson_payload(item)["dialogue"]) <= 10 for item in scene_ids))
+        self.assertEqual(topic_by_id[pilot["id"]]["group_zh"], "产品界面协作")
+        for travel_id in (
+            "dialogue-airport-delay",
+            "dialogue-hotel-room-issue",
+            "dialogue-restaurant-order-pay",
+            "dialogue-directions-transit",
+        ):
+            self.assertEqual(topic_by_id[travel_id]["group_zh"], "旅行对话")
+            travel = self.learning.lesson_payload(travel_id)
+            self.assertIn("出国旅行", travel["source_note"])
+            self.assertTrue(travel["task"]["brief_zh"])
+            self.assertTrue(any(line["marks"] for line in travel["dialogue"]))
         queue = self.learning.vocab_queue()["items"]
         self.assertGreater(len(queue), 20)
         self.assertIn("deadline", {item["headword_id"] for item in queue})
@@ -492,7 +547,10 @@ class LearningDbTest(unittest.TestCase):
         self.assertEqual(month2["status"], "done")
         month3 = next(item for item in overview["roadmap"] if item["id"] == "m3")
         self.assertEqual(month3["status"], "done")
-        self.assertEqual(overview["month_done"], 3)
+        month4 = next(item for item in overview["roadmap"] if item["id"] == "m4")
+        self.assertEqual(month4["title_zh"], "旅行进阶")
+        self.assertEqual(month4["status"], "done")
+        self.assertEqual(overview["month_done"], 4)
 
     def test_overview_charts_follow_reviews(self):
         empty = self.learning.progress_overview()
@@ -512,11 +570,11 @@ class LearningDbTest(unittest.TestCase):
         first = self.learning.mark_headword("deadline", "会", "m1")
         second = self.learning.mark_headword("deadline", "known", "m1")
         self.assertEqual(first["due_at"], second["due_at"])
-        self.assertEqual(first["interval_days"], 14)
+        self.assertEqual(first["interval_days"], 3)
         with self.assertRaises(HTTPException) as raised:
             self.learning.mark_headword("deadline", "不会", "m1")
         self.assertEqual(raised.exception.status_code, 409)
-        self.assertEqual(self.learning.mark_headword("deadline", "会", "m1")["interval_days"], 14)
+        self.assertEqual(self.learning.mark_headword("deadline", "会", "m1")["interval_days"], 3)
         with self.learning.connect() as db:
             count = db.execute(
                 "SELECT COUNT(*) FROM review_log WHERE operation_id = ?",
@@ -728,23 +786,25 @@ class SrsTest(unittest.TestCase):
         self.assertEqual((box, days), (2, 3))
         self.assertEqual(due, "2026-11-28T08:00:00Z")
 
-    def test_known_mark_waits_weeks(self):
+    def test_known_mark_uses_short_intervals(self):
         from datetime import datetime, timezone
 
         from app.srs import schedule_mark
 
         now = datetime(2026, 11, 25, 8, 0, tzinfo=timezone.utc)
         box, days, due = schedule_mark(0, "known", prior=None, now=now)
-        self.assertEqual((box, days), (1, 14))
-        self.assertEqual(due, "2026-12-09T08:00:00Z")
+        self.assertEqual((box, days), (1, 3))
+        self.assertEqual(due, "2026-11-28T08:00:00Z")
         box, days, due = schedule_mark(1, "known", prior="known", now=now)
-        self.assertEqual((box, days), (2, 30))
+        self.assertEqual((box, days), (2, 7))
         box, days, due = schedule_mark(2, "known", prior="known", now=now)
-        self.assertEqual((box, days), (3, 60))
+        self.assertEqual((box, days), (3, 14))
+        box, days, due = schedule_mark(3, "known", prior="known", now=now)
+        self.assertEqual((box, days), (4, 30))
         box, days, due = schedule_mark(1, "unknown", prior="known", now=now)
         self.assertEqual((box, days), (1, 1))
         box, days, due = schedule_mark(3, "known", prior="unknown", now=now)
-        self.assertEqual((box, days), (1, 14))
+        self.assertEqual((box, days), (1, 3))
 
 
 if __name__ == "__main__":

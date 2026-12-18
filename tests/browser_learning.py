@@ -88,8 +88,8 @@ def exercise(browser, url):
     pc.goto(url + "/#/reading")
     phone.goto(url + "/#/reading")
     expect(pc.get_by_role("heading", name="长篇精读")).to_be_visible()
-    expect(pc.locator(".today-lesson-btn")).to_have_count(14)
-    expect(phone.locator(".today-lesson-btn")).to_have_count(14)
+    expect(pc.locator(".today-lesson-btn")).to_have_count(18)
+    expect(phone.locator(".today-lesson-btn")).to_have_count(18)
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
     pc.locator(".today-lesson-btn").first.click()
