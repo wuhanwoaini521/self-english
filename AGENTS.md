@@ -29,7 +29,7 @@
   ```
   不关 AI 且 `.env` 有密钥时，回归会真实调用 DeepSeek。未实际跑过不要写“通过”。
 - 词库构建：`uv run python scripts\download_sources.py`，再 `uv run python scripts\build_catalog.py`。需要 `data/raw/`，不是常规测试前置；脚本在临时库校验成功后整体替换 `data/app.db`。
-- 安卓壳：改 `app/static/` 后运行 `uv run python scripts\pack_shell.py`，再 `cd shell`、`npm install`、`npx cap sync android`。`shell/www/` 是生成物且被忽略，不要手改；`shell/android` 已存在时不要重复 `npx cap add android`。壳内没有实时语音，保留文字入口。
+- 安卓壳：改 `app/static/` 后运行 `uv run python scripts\pack_shell.py`，再 `cd shell`、`npm install`、`npx cap sync android`。`shell/www/` 是生成物且被忽略，不要手改；`shell/android` 已存在时不要重复 `npx cap add android`。壳内跟读录音/实时语音靠 `AndroidManifest.xml` 声明的 `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`（Capacitor 的 BridgeWebChromeClient 会在页面请求麦克风时运行时申请，未声明会被系统直接拒绝）；真机录音尚未验证，不可用时保留文字入口。
 
 ## 架构与数据
 

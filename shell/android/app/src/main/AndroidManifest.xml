@@ -39,4 +39,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 跟读录音 / 实时语音：Capacitor 的 BridgeWebChromeClient 会在页面请求麦克风时
+         运行时申请这两项，未在清单声明则会被系统直接拒绝。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 </manifest>

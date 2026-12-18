@@ -51,7 +51,7 @@ npx cap sync android
 npx cap open android
 ```
 
-`cap add android` 只需做一次。之后改了页面，重新 `pack_shell.py` 再 `npx cap sync android`。用 Android Studio 打一个调试包，在小米上允许安装未知应用。第一次打开壳，点「家里的地址」，填 `http://电脑的局域网IP:8000`（电脑上用 `ipconfig` 看 IPv4）。地址变了就改这一项。壳只把学习记录发到这个地址；填公网地址时要再确认一次。真机是否能断网打开、回家同步，需要在小米 15 上自己看一遍。
+`cap add android` 只需做一次。之后改了页面，重新 `pack_shell.py` 再 `npx cap sync android`。用 Android Studio 打一个调试包，在小米上允许安装未知应用。第一次打开壳，点「家里的地址」，填 `http://电脑的局域网IP:8000`（电脑上用 `ipconfig` 看 IPv4）。地址变了就改这一项。壳只把学习记录发到这个地址；填公网地址时要再确认一次。真机是否能断网打开、回家同步，需要在小米 15 上自己看一遍。跟读录音在壳里第一次点录音时会弹麦克风授权（清单已声明 `RECORD_AUDIO`），拒绝后仍可听原音跟读；录音只留在页面内存，不上传。
 
 ## 数据
 
